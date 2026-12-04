@@ -28,6 +28,7 @@ class FJsonObject;
 class UProceduralMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+class UPointLightComponent;
 class UTexture2D;
 class USoundBase;
 class USoundAttenuation;
@@ -115,7 +116,7 @@ public:
 	TArray<FString> ThemeNames(FName Power) const;
 
 private:
-	TMap<FString, TSharedPtr<FJsonObject>> FxTable, PartJson, BhvrJson, Geoms, Textures, Sounds, PowerTable;
+	TMap<FString, TSharedPtr<FJsonObject>> FxTable, PartJson, BhvrJson, Geoms, Textures, Sounds, PowerTable, PowerByLeaf;
 	/** Parts by path; heap-held so the pointers systems keep stay valid as the cache grows. */
 	TMap<FString, TUniquePtr<FCoHPart>> PartCache;
 	UPROPERTY() TMap<FString, TObjectPtr<UMaterialInstanceDynamic>> MatCache;
@@ -150,8 +151,16 @@ private:
 	void Draw();
 	TArray<TSharedPtr<FRun>> Runs;
 	UPROPERTY(Transient) TArray<TObjectPtr<UProceduralMeshComponent>> Pool;
+	UPROPERTY(Transient) TObjectPtr<UPointLightComponent> GlowLight;
 	float Accum = 0.f;
 	int32 Ticks = 0;
 	bool bStopped = false;
 	FCoHFxStyle Style;
+	float LightIntensitySmooth = 0.f;
+	float LightRadiusSmooth = 350.f;
+	FLinearColor LightColorSmooth = FLinearColor::White;
+	FVector LightPosSmooth = FVector::ZeroVector;
+	bool bLightPosInit = false;
+	float LightAge = 0.f;
+	float LastDt = 1.f / 60.f;
 };

@@ -1,4 +1,5 @@
 #include "CoHSocial.h"
+#include "CoHHeroCharacter.h"
 #include "CoHStory.h"
 #include "CoHPowers.h"
 #include "CoHBadges.h"
@@ -7,6 +8,7 @@
 #include "CoHItems.h"
 #include "CoHZoneEvents.h"
 #include "CoHCivilians.h"
+#include "CoHUIArt.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -64,21 +66,27 @@ public:
 		// the panel fills the whole viewport: only its windows take clicks, the rest goes through
 		SetVisibility(EVisibility::SelfHitTestInvisible);
 		ChildSlot
-		.HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(FMargin(12, 0, 0, 150))
+		.HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(FMargin(12, 0, 0, 76))
 		[
-			SAssignNew(Root, SBox).WidthOverride(460)
+			SAssignNew(Root, SBox).WidthOverride(440)
 			[
 				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[SAssignNew(TeamBox, SVerticalBox)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)[SAssignNew(TeamBox, SVerticalBox)]
 				+ SVerticalBox::Slot().AutoHeight()
 				[
-					SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.02f, 0.08f, 0.55f)).Padding(6)
+					SNew(SCoHWindow)
+					.Title(FText::FromString(TEXT("CHAT")))
+					.WindowKey(TEXT("Chat"))
+					.bShowClose(true)
+					.OnClose_Lambda([this]() { Toggle(); })
+					.ContentPadding(FMargin(8.f, 6.f, 8.f, 8.f))
 					[
 						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).HeightOverride(170)[SAssignNew(Scroll, SScrollBox)]]
+						+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).HeightOverride(150)[SAssignNew(Scroll, SScrollBox)]]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
 						[
 							SAssignNew(Input, SEditableTextBox)
+							.Font(CoHUI::Font(12))
 							.HintText(FText::FromString(TEXT("Enter to chat: /l /b /t /tell name, /invite name /leave")))
 							.ClearKeyboardFocusOnCommit(true)
 							.OnTextCommitted(this, &SCoHChatPanel::Committed)
@@ -109,7 +117,7 @@ public:
 			{
 				const FString T = FString(CoHChatPrefix(L.Channel)) + (L.From.IsEmpty() ? L.Text : L.From + TEXT(": ") + L.Text);
 				Scroll->AddSlot()[SNew(STextBlock).Text(FText::FromString(T)).AutoWrapText(true).ColorAndOpacity(CoHChatColour(L.Channel))
-					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10)).ShadowOffset(FVector2D(1, 1))];
+					.Font(CoHUI::Font(13))];
 			}
 			Scroll->ScrollToEnd();
 		}
@@ -152,9 +160,9 @@ private:
 			const FString T = FString::Printf(TEXT("%s%s  %d%%"), O->bLeader ? TEXT("* ") : TEXT(""), *O->Name(), FMath::RoundToInt(Hp * 100.f));
 			TeamBox->AddSlot().AutoHeight()
 			[
-				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).Padding(FMargin(6, 1))
-				.BorderBackgroundColor(FLinearColor(0.05f + 0.5f * (1.f - Hp), 0.25f * Hp, 0.45f * Hp, 0.6f))
-				[SNew(STextBlock).Text(FText::FromString(T)).ColorAndOpacity(FLinearColor::White).Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))]
+				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).Padding(FMargin(8, 3))
+				.BorderBackgroundColor(FLinearColor(0.05f + 0.5f * (1.f - Hp), 0.25f * Hp, 0.50f * Hp, 0.80f))
+				[SNew(STextBlock).Text(FText::FromString(T)).ColorAndOpacity(FLinearColor::White).Font(CoHUI::Font(12, true))]
 			];
 		}
 	}
@@ -192,12 +200,18 @@ FString UCoHSocial::Name() const
 void UCoHSocial::BeginPlay()
 {
 	Super::BeginPlay();
+	EnsureLocalUI();
+}
+
+void UCoHSocial::EnsureLocalUI()
+{
+	if (Panel.IsValid()) return;
 	const APawn* Pawn = Cast<APawn>(GetOwner());
 	if (Pawn && Pawn->IsLocallyControlled() && GEngine && GEngine->GameViewport)
 	{
 		Panel = SNew(SCoHChatPanel).Owner(this);
 		PanelHost = SNew(SWeakWidget).Visibility(EVisibility::SelfHitTestInvisible).PossiblyNullContent(Panel);
-		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 8);
+		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 22);
 		Lines.Add({ ECoHChat::System, FString(), TEXT("Welcome to Paragon City. Enter to chat, /invite name to team up.") });
 		++LinesVersion;
 	}
@@ -245,7 +259,7 @@ void UCoHSocial::Submit(const FString& Line)
 		ServerCommand(Cmd.LeftChop(4) + TEXT("s"), Rest);   // the old chat lists
 	else if (Cmd == TEXT("invite") || Cmd == TEXT("i") || Cmd == TEXT("accept") || Cmd == TEXT("decline") || Cmd == TEXT("leave")
 		|| Cmd == TEXT("kick") || Cmd == TEXT("team") || Cmd == TEXT("who") || Cmd == TEXT("respec") || Cmd == TEXT("releasepets") || Cmd == TEXT("release")
-		|| Cmd == TEXT("zoneevent"))
+		|| Cmd == TEXT("zoneevent") || Cmd == TEXT("gm"))
 		ServerCommand(Cmd == TEXT("i") ? FString(TEXT("invite")) : Cmd, Rest);
 	else if (Cmd == TEXT("inventions") || Cmd == TEXT("invent") || Cmd == TEXT("salvage") || Cmd == TEXT("recipes"))
 	{
@@ -275,6 +289,7 @@ TArray<UCoHSocial*> UCoHSocial::AllHeroes() const
 
 UCoHSocial* UCoHSocial::FindByName(const FString& Who) const
 {
+	if (Who.TrimStartAndEnd().IsEmpty()) return nullptr;
 	UCoHSocial* Partial = nullptr;
 	for (UCoHSocial* S : AllHeroes())
 	{
@@ -378,6 +393,28 @@ void UCoHSocial::ServerCommand_Implementation(const FString& Command, const FStr
 	{
 		if (UCoHHeroProgress* H = UCoHHeroProgress::Of(GetOwner())) H->ServerRespec_Implementation();
 	}
+	else if (Command == TEXT("gm"))
+	{
+		// Host-only GM toggle: /gm on, /gm off, or /gm (toggle)
+		ACoHHeroCharacter* Hero = Cast<ACoHHeroCharacter>(GetOwner());
+		if (!Hero || !Hero->IsLocallyControlled())
+		{
+			Tell(ECoHChat::System, FString(), TEXT("GM Mode is only available to the hosting player."));
+		}
+		else
+		{
+			const FString A = Arg.TrimStartAndEnd();
+			bool bWant = !Hero->bGMMode;
+			if (A.Equals(TEXT("on"), ESearchCase::IgnoreCase) || A == TEXT("1") || A.Equals(TEXT("true"), ESearchCase::IgnoreCase))
+				bWant = true;
+			else if (A.Equals(TEXT("off"), ESearchCase::IgnoreCase) || A == TEXT("0") || A.Equals(TEXT("false"), ESearchCase::IgnoreCase))
+				bWant = false;
+			Hero->ServerSetGMMode(bWant);
+			Tell(ECoHChat::System, FString(), bWant
+				? TEXT("GM Mode ON: Invisible to NPCs & enemies, invulnerable, unlimited endurance, all travel powers boosted (F6 or /gm off to disable).")
+				: TEXT("GM Mode OFF: Back to normal player visibility and combat."));
+		}
+	}
 	else if (Command == TEXT("zoneevent"))
 	{
 		// host only: start one now, stop them, or list them
@@ -429,6 +466,9 @@ void UCoHSocial::Accept()
 	UCoHSocial* L = InvitedBy.Get();
 	InvitedBy.Reset();
 	if (!L) { Tell(ECoHChat::System, FString(), TEXT("No invitation to accept.")); return; }
+	if (L->TeamId != 0 && !L->bLeader) { Tell(ECoHChat::System, FString(), TEXT("That invitation is no longer valid.")); return; }
+	if (const ACoHStoryDirector* D = ACoHStoryDirector::Get(GetWorld()))
+		if (D->TaskForceOf(L->GetOwner())) { Tell(ECoHChat::System, FString(), TEXT("That team is on a task force: no one can join until it is over.")); return; }
 	if (TeamId != 0) Leave();
 	if (L->TeamId == 0)
 	{

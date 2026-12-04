@@ -14,9 +14,12 @@
 class USkeletalMeshComponent;
 class UStaticMeshComponent;
 class UInstancedStaticMeshComponent;
+class UGroomAsset;
+class UGroomComponent;
 class USkeletalMesh;
 class UStaticMesh;
 class UAnimSequence;
+class UMaterialInterface;
 class UMaterialParameterCollection;
 
 /** A directed graph of points with a travel direction (lanes, routes). */
@@ -54,6 +57,18 @@ struct FCoHMover
 	float HeldUntil = 0.f;       // held by villains until this clock time (renewed while held)
 	int32 HeldBy = 0;            // gang id holding them (0 = free)
 	bool bHidden = false;         // car parked out of sight until it can reappear unseen
+	float NextGround = 0.f;      // seconds until next ground/pitch trace
+	float CachedGroundZ = 0.f;
+	float CachedPitch = 0.f;
+	bool bHasGround = false;
+	float RandomSeed = 0.f;      // per-car variation for City Sample custom data
+	uint32 LastLightBits = 0xFFFFFFFFu;
+	float LaneOffset = 0.f;      // signed sidewalk lateral offset so crowds walk in lanes, not single-file
+	float CurYaw = 0.f;          // smoothed facing yaw (world)
+	bool bYawInit = false;
+	USkeletalMeshComponent* FaceComp = nullptr;
+	UGroomComponent* HairComp = nullptr;
+	bool bIsMetaHuman = false;
 };
 
 /** A walk link that crosses a road at a signalled junction. */
@@ -105,7 +120,10 @@ public:
 	float RunAnimSpeed = 500.f;
 
 	UPROPERTY(EditAnywhere, Category = "CoH|Civilians")
-	int32 MaxCivilians = 120;
+	int32 MaxCivilians = 72;
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Civilians")
+	bool bUseMetaHumanCrowds = true;
 
 	UPROPERTY(EditAnywhere, Category = "CoH|Civilians")
 	float WalkSpeed = 140.f;
@@ -190,6 +208,28 @@ public:
 	UPROPERTY(EditAnywhere, Category = "CoH|Night")
 	int32 ParkedCarsNight = 30;
 
+	/** Moon directional light and minimum SkyLight intensity for open areas at night. */
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	float NightMoonIntensity = 1.35f;
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	float NightSkyMinIntensity = 2.4f;
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	FLinearColor NightMoonColor = FLinearColor(0.28f, 0.50f, 1.0f);
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	FLinearColor NightSkyColor = FLinearColor(0.24f, 0.44f, 1.0f);
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	float NightFillIntensity = 0.45f;
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	FLinearColor NightFillColor = FLinearColor(0.16f, 0.34f, 0.95f);
+
+	UPROPERTY(EditAnywhere, Category = "CoH|Night")
+	FRotator NightMoonRotation = FRotator(-48.f, 35.f, 0.f);
+
 	/** Counts after loading, for checking in the editor. */
 	UPROPERTY(VisibleAnywhere, Category = "CoH|Data")
 	FString Status;
@@ -206,12 +246,18 @@ private:
 	FVector CameraLocation() const;
 	int32 RandomNodeNear(const FCoHGraph& G, const FVector& Center, float MinDist, float MaxDist) const;
 	void PickNext(const FCoHGraph& G, FCoHMover& M) const;
+	void PickNextWalk(FCoHMover& M, const TArray<FVector>& Positions, const TArray<bool>& VisFlags) const;
+	void SetupMetaHumanWalker(FCoHMover& M, USkeletalMeshComponent* BodyComp, int32 Seed);
 	float GroundZ(const FVector& P) const;
 
 	void TickWalkers(float Dt, const FVector& Cam);
-	void TickCars(float Dt, const FVector& Cam);
+	void TickCars(float Dt, const FVector& Cam, const TArray<APawn*>& Players);
 	void TickRoute(FCoHGraph& G, FCoHMover& M, float Dt);
 	void TickDrones(float Dt, const FVector& Cam);
+
+	float CachedPathLength = 0.f;
+	FVector CachedPathCam = FVector(FLT_MAX);
+	float CachedPathClock = -10.f;
 
 	FCoHGraph Lanes;     // road traffic
 	FCoHGraph Monorail;
@@ -236,7 +282,7 @@ private:
 	TArray<FCoHMover> Parked;   // From = spot index, Kind/Instance = ISM
 	float ParkedRefresh = 0.f;
 	void FindParkingSpots();
-	void TickParked(float Dt, const FVector& Cam);
+	void TickParked(float Dt, const FVector& Cam, const TArray<APawn*>& Players);
 
 	/** Real headlights (two spotlights each) for the cars nearest the
 	 *  camera at night; the rest only show their glowing lamp textures. */
@@ -288,6 +334,35 @@ private:
 	float RecycleClock = 0.f;
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialInstanceDynamic>> HeadlightMats;
+	float LastLampGlow = -1.f;
+	UPROPERTY()
+	TObjectPtr<class UDirectionalLightComponent> NightMoonLight;
+	UPROPERTY()
+	TObjectPtr<class UDirectionalLightComponent> NightFillLight;
+	TWeakObjectPtr<class USkyLightComponent> CachedSkyLight;
+	float BaseSkyLightIntensity = -1.f;
+	FLinearColor BaseSkyLightColor = FLinearColor::White;
+	FLinearColor BaseSkyLowerColor = FLinearColor::Black;
+	bool bSavedSkyDefaults = false;
+	float LastNightSkyApplied = -1.f;
+	void UpdateNightSky();
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USkeletalMesh>> MhBodies;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USkeletalMesh>> MhFaces;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UGroomAsset>> MhFemaleHairs;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UGroomAsset>> MhMaleHairs;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> MhSuitMat;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> MhHairMat;
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMesh> MhArchetypeFace;
+	bool bMhCatalogLoaded = false;
+	FTransform MhHeadRefInv = FTransform::Identity;
 	static uint64 LinkKey(int32 A, int32 B) { return (uint64(FMath::Min(A, B)) << 32) | uint32(FMath::Max(A, B)); }
 	void BuildCrossings();
 	void BuildWalkWeights();

@@ -75,6 +75,8 @@ private:
 	TWeakObjectPtr<APlayerController> Player;
 	TMap<FString, TSharedPtr<FSlateBrush>> Brushes;
 	TSharedPtr<SWidget> Browser;
+	TSharedPtr<SWidget> PopupLayer;
+	TSharedPtr<SWidget> PopupHost;
 	TSharedPtr<SScrollBox> SetList, PowerList;
 	TSharedPtr<STextBlock> BrowserTitle;
 	int32 SelectedSlot = 0;

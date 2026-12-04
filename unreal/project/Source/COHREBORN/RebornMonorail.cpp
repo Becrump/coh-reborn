@@ -1,4 +1,4 @@
-﻿#include "RebornMonorail.h"
+#include "RebornMonorail.h"
 
 #include "Components/SplineComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -27,11 +27,21 @@ ARebornMonorail::ARebornMonorail()
 	bAlwaysRelevant = true;
 	SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
 	RootComponent->SetMobility(EComponentMobility::Movable);
+	BuiltInTrack = CreateDefaultSubobject<USplineComponent>(TEXT("BuiltInTrack"));
+	BuiltInTrack->SetupAttachment(RootComponent);
+	BuiltInTrack->SetMobility(EComponentMobility::Movable);
 }
 
 USplineComponent* ARebornMonorail::TrackSpline() const
 {
-	return Track ? Track->FindComponentByClass<USplineComponent>() : nullptr;
+	if (Track)
+	{
+		if (USplineComponent* S = Track->FindComponentByClass<USplineComponent>())
+		{
+			return S;
+		}
+	}
+	return (BuiltInTrack && BuiltInTrack->GetNumberOfSplinePoints() >= 2) ? BuiltInTrack.Get() : nullptr;
 }
 
 void ARebornMonorail::OnConstruction(const FTransform& Transform)
@@ -145,6 +155,35 @@ void ARebornMonorail::BuildTimetable()
 		Stop.Distance = S->GetDistanceAlongSplineAtSplineInputKey(S->FindInputKeyClosestToWorldLocation(Stop.Location));
 	}
 	Stops.Sort([](const FRebornMonorailStop& A, const FRebornMonorailStop& B) { return A.Distance < B.Distance; });
+
+	if (bClosedLoop && Stops.Num() >= 2 && Len > 100.f)
+	{
+		// Continuous one-world Paragon City loop: Stop 0 -> 1 -> ... -> N-1 -> wrap around spline end -> Stop 0
+		float T = 0.f;
+		for (int32 i = 0; i < Stops.Num(); ++i)
+		{
+			const int32 NextIdx = (i + 1) % Stops.Num();
+			FLeg L;
+			L.From = Stops[i].Distance;
+			L.To = (NextIdx == 0) ? (Stops[0].Distance + Len) : Stops[NextIdx].Distance;
+			L.StopTo = NextIdx;
+			L.Start = T;
+			L.Move = MoveTime(FMath::Max(100.f, L.To - L.From));
+			L.Wait = DwellSeconds;
+			T += L.Move + L.Wait;
+			Legs.Add(L);
+		}
+		Cycle = T;
+		StartOffset = 0.f;
+		if (bStartAtFirstStop && Legs.Num() > 0)
+		{
+			// Start standing at Stop 0 (end of the last leg, doors opening!)
+			const FLeg& Last = Legs.Last();
+			StartOffset = Last.Start + Last.Move;
+		}
+		return;
+	}
+
 	// out along the line, then back: ends, stops in between
 	TArray<TPair<float, int32>> Marks;
 	Marks.Add({ Half, INDEX_NONE });
@@ -238,7 +277,16 @@ void ARebornMonorail::PlaceCars(float Dist, float DoorOpen, float Direction)
 	for (int32 i = 0; i < Cars.Num(); ++i)
 	{
 		const float Offset = (float(i) - 0.5f * float(Cars.Num() - 1)) * CarPitch;
-		const float D = FMath::Clamp(Dist + Offset, 0.f, Len);
+		float D = Dist + Offset;
+		if (bClosedLoop && Len > 1.f)
+		{
+			D = FMath::Fmod(D, Len);
+			if (D < 0.f) D += Len;
+		}
+		else
+		{
+			D = FMath::Clamp(D, 0.f, Len);
+		}
 		const FVector P = S->GetLocationAtDistanceAlongSpline(D, ESplineCoordinateSpace::World);
 		FVector Fwd = S->GetDirectionAtDistanceAlongSpline(D, ESplineCoordinateSpace::World);
 		Fwd.Z = 0.f;
@@ -265,15 +313,62 @@ void ARebornMonorail::PlaceCars(float Dist, float DoorOpen, float Direction)
 void ARebornMonorail::BeginPlay()
 {
 	Super::BeginPlay();
+	// Ensure non-loop zone shuttle monorails (e.g. Atlas Park) always have live playable destinations
+	if (!bClosedLoop)
+	{
+		bool bHasAnyOpen = false;
+		for (const FRebornDestination& D : Destinations)
+		{
+			if (!D.Map.IsNull()) { bHasAnyOpen = true; break; }
+		}
+		if (!bHasAnyOpen)
+		{
+			const FString CurMap = GetWorld() ? GetWorld()->GetMapName() : FString();
+			struct FDefDest { const TCHAR* Name; const TCHAR* Path; const TCHAR* Key; };
+			static const FDefDest Defaults[] = {
+				{ TEXT("Paragon City (Open World - 19 Zones)"), TEXT("/Game/Zones/L_ParagonCity.L_ParagonCity"), TEXT("ParagonCity") },
+				{ TEXT("Atlas Park (HD Nanite)"),               TEXT("/Game/AtlasPark4/AtlasPark_DressingStudy_Nanite.AtlasPark_DressingStudy_Nanite"), TEXT("AtlasPark") },
+				{ TEXT("Galaxy City"),                          TEXT("/Game/Zones/GalaxyCity/L_GalaxyCity.L_GalaxyCity"), TEXT("GalaxyCity") },
+				{ TEXT("Kings Row"),                            TEXT("/Game/Zones/KingsRow/L_KingsRow.L_KingsRow"), TEXT("KingsRow") },
+				{ TEXT("Steel Canyon"),                         TEXT("/Game/Zones/SteelCanyon/L_SteelCanyon.L_SteelCanyon"), TEXT("SteelCanyon") },
+				{ TEXT("Skyway City"),                          TEXT("/Game/Zones/SkywayCity/L_SkywayCity.L_SkywayCity"), TEXT("SkywayCity") },
+				{ TEXT("Pocket D"),                             TEXT("/Game/Zones/PocketD/L_PocketD.L_PocketD"), TEXT("PocketD") },
+			};
+			Destinations.Reset();
+			for (const FDefDest& E : Defaults)
+			{
+				if (!CurMap.Contains(E.Key, ESearchCase::IgnoreCase))
+				{
+					FRebornDestination D;
+					D.Name = FText::FromString(E.Name);
+					D.Map = TSoftObjectPtr<UWorld>(FSoftObjectPath(E.Path));
+					Destinations.Add(MoveTemp(D));
+				}
+			}
+			if (RideMap.IsNull())
+			{
+				RideMap = TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Game/AtlasReborn/Transit/L_MonorailRide.L_MonorailRide")));
+			}
+			UE_LOG(LogTemp, Log, TEXT("Monorail: auto-populated %d live cross-zone destination(s) on %s"), Destinations.Num(), *CurMap);
+		}
+	}
 	BuildCars();
 	BuildTimetable();
+}
+
+void ARebornMonorail::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	HideMenu();
+	Super::EndPlay(EndPlayReason);
 }
 
 void ARebornMonorail::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr;
-	const double Now = (GS ? GS->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds()) + StartOffset;
+	const double BaseNow = (GS ? GS->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds()) + StartOffset;
+	TickExpress(BaseNow);
+	const double Now = BaseNow + ClockShift;
 	float Dist, Open;
 	Evaluate(Now, Dist, Open, AtStop, NextStop);
 	PlaceCars(Dist, Open, 1.f);
@@ -303,6 +398,8 @@ void ARebornMonorail::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ARebornMonorail, Destination);
+	DOREPLIFETIME(ARebornMonorail, ExpressTargetStop);
+	DOREPLIFETIME(ARebornMonorail, ClockShift);
 }
 
 bool ARebornMonorail::IsAboard(const APawn* Pawn) const
@@ -329,7 +426,125 @@ void ARebornMonorail::ChooseDestination(int32 Index, APawn* Who)
 	OnRep_Destination();
 }
 
+void ARebornMonorail::ChooseStop(int32 StopIndex, APawn* Who)
+{
+	if (!HasAuthority() || !Stops.IsValidIndex(StopIndex) || StopIndex == AtStop || Cycle <= 0.f)
+	{
+		return;
+	}
+	ExpressTargetStop = StopIndex;
+	const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+	const double BaseNow = (GS ? GS->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds()) + StartOffset;
+	// Close doors quickly (jump to 3s before departure if still waiting at a station)
+	const float CurT = FMath::Fmod(float(BaseNow + ClockShift), Cycle);
+	for (const FLeg& L : Legs)
+	{
+		const float LegEnd = L.Start + L.Move + L.Wait;
+		if (CurT >= L.Start + L.Move && CurT < LegEnd - 3.0f)
+		{
+			ClockShift += double((LegEnd - 3.0f) - CurT);
+			break;
+		}
+	}
+	ExpressDepartTime = -1.0;
+	OnRep_ExpressStop();
+	UE_LOG(LogTemp, Log, TEXT("Monorail: express stop set to %s (#%d)"), *Stops[StopIndex].Name.ToString(), StopIndex);
+}
+
+void ARebornMonorail::TickExpress(double BaseNow)
+{
+	if (!HasAuthority() || ExpressTargetStop == INDEX_NONE || Cycle <= 0.f || Cars.Num() == 0)
+	{
+		return;
+	}
+	float CurDist = 0.f, CurDoors = 0.f;
+	int32 CurStop = INDEX_NONE, CurNext = INDEX_NONE;
+	Evaluate(BaseNow + ClockShift, CurDist, CurDoors, CurStop, CurNext);
+	if (CurStop == ExpressTargetStop)
+	{
+		ExpressTargetStop = INDEX_NONE;
+		ExpressDepartTime = -1.0;
+		return;
+	}
+	if (CurStop != INDEX_NONE)
+	{
+		return; // still closing doors at departure station
+	}
+	if (ExpressDepartTime < 0.0)
+	{
+		ExpressDepartTime = BaseNow;
+		return;
+	}
+	// Let riders enjoy 3.5 seconds of physical acceleration out of the station, then glide right onto approach!
+	if (BaseNow - ExpressDepartTime < 3.5)
+	{
+		return;
+	}
+	// Capture each aboard rider's car-local transform before advancing the train to the destination approach
+	struct FRiderRel { TWeakObjectPtr<ACharacter> Char; int32 CarIdx; FTransform LocalXf; };
+	TArray<FRiderRel> Riders;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		ACharacter* C = It->Get() ? Cast<ACharacter>(It->Get()->GetPawn()) : nullptr;
+		if (!C || !IsAboard(C)) continue;
+		int32 BestCar = Cars.Num() / 2;
+		float BestD = FLT_MAX;
+		for (int32 ci = 0; ci < Cars.Num(); ++ci)
+		{
+			if (!Cars[ci]) continue;
+			const float D = FVector::DistSquared(C->GetActorLocation(), Cars[ci]->GetComponentLocation());
+			if (D < BestD) { BestD = D; BestCar = ci; }
+		}
+		if (Cars.IsValidIndex(BestCar) && Cars[BestCar])
+		{
+			const FTransform CarXf = Cars[BestCar]->GetComponentTransform();
+			Riders.Add({ C, BestCar, C->GetActorTransform().GetRelativeTransform(CarXf) });
+		}
+	}
+
+	float TargetCycleT = -1.f;
+	for (const FLeg& L : Legs)
+	{
+		if (L.StopTo == ExpressTargetStop)
+		{
+			TargetCycleT = L.Start + FMath::Max(0.f, L.Move - 4.5f);
+			break;
+		}
+	}
+	if (TargetCycleT >= 0.f)
+	{
+		const float CurT = FMath::Fmod(float(BaseNow + ClockShift), Cycle);
+		float DeltaT = TargetCycleT - CurT;
+		if (DeltaT < 0.f) DeltaT += Cycle;
+		ClockShift += double(DeltaT);
+		// Place cars at the new approach location and move aboard riders cleanly in lockstep
+		float NewDist = 0.f, NewDoors = 0.f;
+		int32 NewStop = INDEX_NONE, NewNext = INDEX_NONE;
+		Evaluate(BaseNow + ClockShift, NewDist, NewDoors, NewStop, NewNext);
+		PlaceCars(NewDist, NewDoors, 1.f);
+		for (const FRiderRel& R : Riders)
+		{
+			if (ACharacter* C = R.Char.Get())
+			{
+				if (Cars.IsValidIndex(R.CarIdx) && Cars[R.CarIdx])
+				{
+					const FTransform NewWorld = R.LocalXf * Cars[R.CarIdx]->GetComponentTransform();
+					C->TeleportTo(NewWorld.GetLocation() + FVector(0, 0, 8.f), NewWorld.Rotator(), false, true);
+				}
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("Monorail: approaching %s"), *Stops[ExpressTargetStop].Name.ToString());
+	}
+	ExpressTargetStop = INDEX_NONE;
+	ExpressDepartTime = -1.0;
+}
+
 void ARebornMonorail::OnRep_Destination()
+{
+	HideMenu();
+}
+
+void ARebornMonorail::OnRep_ExpressStop()
 {
 	HideMenu();
 }
@@ -381,7 +596,8 @@ void ARebornMonorail::UpdateMenu()
 	{
 		bMenuDismissed = false;     // ask again next time
 	}
-	const bool Want = Aboard && Destination == INDEX_NONE && !bMenuDismissed;
+	const bool Want = Aboard && Destination == INDEX_NONE && ExpressTargetStop == INDEX_NONE && !bMenuDismissed &&
+		(Destinations.Num() > 0 || (bEnableStopExpress && Stops.Num() >= 2));
 	if (Want && !Menu.IsValid())
 	{
 		ShowMenu(PC);
@@ -403,31 +619,69 @@ void ARebornMonorail::ShowMenu(APlayerController* PC)
 	Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 6)
 		[SNew(STextBlock).Text(FText::FromString(TEXT("PARAGON CITY MONORAIL"))).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20))];
 	Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 14)
-		[SNew(STextBlock).Text(FText::FromString(TEXT("Choose your destination. The train leaves when the doors close.")))];
-	for (int32 i = 0; i < Destinations.Num(); ++i)
+		[SNew(STextBlock).Text(FText::FromString(
+			Destinations.Num() > 0
+				? TEXT("Choose your destination zone. The train leaves when the doors close.")
+				: TEXT("Choose your destination station on the Paragon City loop.")))];
+	TWeakObjectPtr<ARebornMonorail> WeakSelf(this);
+	if (Destinations.Num() > 0)
 	{
-		const bool bOpen = !Destinations[i].Map.IsNull();
-		const FText Label = bOpen ? Destinations[i].Name
-			: FText::FromString(Destinations[i].Name.ToString() + TEXT("  (coming soon)"));
-		Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 8)
-			[SNew(SButton).IsEnabled(bOpen).Text(Label).OnClicked_Lambda([this, i]
-			{
-				if (MenuPlayer.IsValid())
+		for (int32 i = 0; i < Destinations.Num(); ++i)
+		{
+			const bool bOpen = !Destinations[i].Map.IsNull();
+			const FText Label = bOpen ? Destinations[i].Name
+				: FText::FromString(Destinations[i].Name.ToString() + TEXT("  (coming soon)"));
+			Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 6)
+				[SNew(SButton).IsEnabled(bOpen).Text(Label).OnClicked_Lambda([WeakSelf, i]
 				{
-					if (ACoHHeroCharacter* Hero = Cast<ACoHHeroCharacter>(MenuPlayer->GetPawn()))
+					ARebornMonorail* Self = WeakSelf.Get();
+					if (!Self) return FReply::Handled();
+					if (Self->MenuPlayer.IsValid())
 					{
-						Hero->ServerChooseMonorailDestination(this, i);
+						if (ACoHHeroCharacter* Hero = Cast<ACoHHeroCharacter>(Self->MenuPlayer->GetPawn()))
+						{
+							Hero->ServerChooseMonorailDestination(Self, i);
+						}
 					}
-				}
-				bMenuDismissed = true;
-				HideMenu();
-				return FReply::Handled();
-			})];
+					Self->bMenuDismissed = true;
+					Self->HideMenu();
+					return FReply::Handled();
+				})];
+		}
 	}
-	Rows->AddSlot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Just riding"))).OnClicked_Lambda([this]
+	else if (bEnableStopExpress && Stops.Num() >= 2)
 	{
-		bMenuDismissed = true;
-		HideMenu();
+		for (int32 i = 0; i < Stops.Num(); ++i)
+		{
+			const bool bHere = (i == AtStop);
+			const FText Label = bHere
+				? FText::FromString(Stops[i].Name.ToString() + TEXT("  (Here)"))
+				: Stops[i].Name;
+			Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 5)
+				[SNew(SButton).IsEnabled(!bHere).Text(Label).OnClicked_Lambda([WeakSelf, i]
+				{
+					ARebornMonorail* Self = WeakSelf.Get();
+					if (!Self) return FReply::Handled();
+					if (Self->MenuPlayer.IsValid())
+					{
+						if (ACoHHeroCharacter* Hero = Cast<ACoHHeroCharacter>(Self->MenuPlayer->GetPawn()))
+						{
+							Hero->ServerChooseMonorailStop(Self, i);
+						}
+					}
+					Self->bMenuDismissed = true;
+					Self->HideMenu();
+					return FReply::Handled();
+				})];
+		}
+	}
+	Rows->AddSlot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Just riding"))).OnClicked_Lambda([WeakSelf]
+	{
+		if (ARebornMonorail* Self = WeakSelf.Get())
+		{
+			Self->bMenuDismissed = true;
+			Self->HideMenu();
+		}
 		return FReply::Handled();
 	})];
 	Menu = SNew(SOverlay) + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)

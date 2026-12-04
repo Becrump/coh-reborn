@@ -166,8 +166,7 @@ public:
 	TMap<FString, TArray<TPair<FString, FVector>>> Visits;
 	/** Hospital beds ("gurney" spawn points) by zone: where defeated heroes wake up. */
 	TMap<FString, TArray<FVector>> Gurneys;
-	/** Zones rebuilt over the original (Atlas Park): the hospital's beds are inside the new buildings, so
-	 *  heroes wake on the open ground nearest to them (ACoHHeroCharacter::ServerHospital). */
+	/** Zones whose original hospital is gone (Atlas Park was rebuilt): heroes wake at the start point. */
 	UPROPERTY(Config) TArray<FString> NoHospitalZones = { TEXT("city_01_01") };
 	/** The nearest hospital bed in the zone at From; false: none there (use the start point). */
 	bool NearestHospital(const UObject* WorldContext, const FVector& From, FVector& Out) const;
@@ -192,6 +191,8 @@ struct FCoHDialogPage
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FString Title;
 	UPROPERTY(BlueprintReadOnly) FString Body;
+	UPROPERTY(BlueprintReadOnly) FString SpeakerKey;
+	UPROPERTY(BlueprintReadOnly) FString SpeakerModel;
 	/** Buttons: label and the action sent back (accept|<task>|<contact> ...). */
 	UPROPERTY(BlueprintReadOnly) TArray<FString> Labels;
 	UPROPERTY(BlueprintReadOnly) TArray<FString> Actions;
@@ -295,6 +296,7 @@ class COHREBORN_API ACoHStoryDirector : public AActor
 public:
 	ACoHStoryDirector();
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float Delta) override;
 	static ACoHStoryDirector* Get(const UWorld* World);
 
@@ -450,6 +452,7 @@ public:
 	UCoHStoryComponent();
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	void EnsureLocalUI();
 	virtual void TickComponent(float Delta, ELevelTick TickType, FActorComponentTickFunction* ThisTick) override;
 	static UCoHStoryComponent* Of(const AActor* A);
 
@@ -464,8 +467,6 @@ public:
 	UFUNCTION(Client, Reliable) void ClientShowPage(const FCoHDialogPage& Page);
 	/** The contact window closed on the player's PC. */
 	void ClosePage();
-	/** The player's own PC: number key n picks option n of an open contact window (true when one was picked). */
-	bool PickOption(int32 Index);
 
 	/** Host: a villain the hero helped defeat (defeat-X tasks). */
 	static void OnVillainDefeated(AActor* Hero, AActor* Villain);
@@ -482,7 +483,7 @@ public:
 	void TalkTo(const FString& ContactId);
 	/** Host: talk to / use one story actor (contact, person, hostage, marker). */
 	void UseStoryActor(AActor* Target);
-	void Accept(const FString& TaskId, const FString& ContactId);
+	void Accept(const FString& TaskId, const FString& ContactId, bool bFromChain = false);
 	/** Host: clues and souvenirs a task step gives or takes (shown as a line; /clues lists them). */
 	void GiveClues(const FString& TaskId, const FCoHStoryClues& C);
 	/** "Clues: ..." / "Souvenirs: ..." for /clues and /souvenirs. */
@@ -503,6 +504,9 @@ public:
 	FVector NavWaypoint = FVector::ZeroVector;
 	FString NavWaypointName;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	/** Render target updated when a contact dialogue opens to display their 3D bust portrait. */
+	class UTextureRenderTarget2D* CaptureSpeakerPortrait(const FString& SpeakerKey, const FString& SpeakerModel);
 
 private:
 	void Show(const FCoHDialogPage& Page);
@@ -531,6 +535,7 @@ private:
 	TArray<UCoHStoryComponent*> Team() const;
 	bool Available(const FCoHStoryTask& T) const;
 	void Say(const FString& Text, FLinearColor Colour = FLinearColor(1.f, 0.9f, 0.5f)) const;
+	UPROPERTY(Transient) TObjectPtr<class UTextureRenderTarget2D> PortraitRT;
 	FString LastContact;
 	double NextVisitCheck = 0;
 	// the player's own PC

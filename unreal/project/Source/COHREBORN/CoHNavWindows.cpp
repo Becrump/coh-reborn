@@ -1,4 +1,5 @@
 #include "CoHNavWindows.h"
+#include "CoHUIArt.h"
 #include "CoHStory.h"
 #include "CoHBadges.h"
 #include "CoHGameRules.h"
@@ -33,7 +34,7 @@ namespace CoHNav
 	static TSharedRef<STextBlock> Label(const FString& T, FLinearColor C = Text, int32 Size = 11, bool bBold = false, bool bWrap = false)
 	{
 		return SNew(STextBlock).Text(FText::FromString(T)).ColorAndOpacity(C).AutoWrapText(bWrap)
-			.Font(FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size));
+			.Font(CoHUI::Font(float(Size) + 2.f, bBold));
 	}
 
 	/** Compass bearing (degrees clockwise from map north) of a direction in the world.
@@ -267,28 +268,15 @@ void SCoHNavPanel::Construct(const FArguments& Args)
 		[
 			SAssignNew(Window, SBox).WidthOverride(440).HeightOverride(520).Visibility(EVisibility::Collapsed)
 			[
-				SNew(SBorder).BorderImage(White).BorderBackgroundColor(CoHNav::Frame).Padding(1.5f)
+				SNew(SCoHWindow)
+				.Title_Lambda([this]() { return FText::FromString(TitleText); })
+				.WindowKey(TEXT("Nav"))
+				.bShowClose(true)
+				.OnClose_Lambda([this]() { if (Window.IsValid()) Window->SetVisibility(EVisibility::Collapsed); })
 				[
-					SNew(SBorder).BorderImage(White).BorderBackgroundColor(FLinearColor(0.01f, 0.02f, 0.05f, 0.9f)).Padding(10)
-					[
-						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-							[
-								SAssignNew(Title, STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14)).ColorAndOpacity(CoHNav::Frame)
-							]
-							+ SHorizontalBox::Slot().AutoWidth()
-							[
-								SNew(SButton).ButtonColorAndOpacity(FLinearColor(0.5f, 0.15f, 0.15f)).ContentPadding(FMargin(6, 1))
-								.OnClicked_Lambda([this]() { Window->SetVisibility(EVisibility::Collapsed); return FReply::Handled(); })
-								[CoHNav::Label(TEXT("X"), FLinearColor::White, 10, true)]
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)[Tabs]
-						+ SVerticalBox::Slot().FillHeight(1.f)[SAssignNew(Body, SVerticalBox)]
-					]
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)[Tabs]
+					+ SVerticalBox::Slot().FillHeight(1.f)[SAssignNew(Body, SVerticalBox)]
 				]
 			]
 		]
@@ -297,8 +285,8 @@ void SCoHNavPanel::Construct(const FArguments& Args)
 
 TSharedRef<SWidget> SCoHNavPanel::TabButton(const FString& Id, const FString& Label)
 {
-	return SNew(SButton).ContentPadding(FMargin(8, 2))
-		.ButtonColorAndOpacity_Lambda([this, Id]() { return FSlateColor(Tab == Id ? FLinearColor(0.2f, 0.6f, 1.f) : FLinearColor(0.12f, 0.2f, 0.35f)); })
+	return SNew(SButton).ContentPadding(FMargin(8, 3))
+		.ButtonColorAndOpacity_Lambda([this, Id]() { return FSlateColor(CoHUI::ButtonTint(Tab == Id)); })
 		.OnClicked_Lambda([this, Id]() { Tab = Id; Selected.Reset(); Rebuild(); return FReply::Handled(); })
 		[CoHNav::Label(Label, FLinearColor::White, 10, true)];
 }
@@ -371,7 +359,7 @@ TSharedRef<SWidget> SCoHNavPanel::Row(const FString& Key, const FString& Head, c
 		const FVector W = *Way;
 		Box->AddSlot().AutoHeight().HAlign(HAlign_Left).Padding(0, 4, 0, 0)
 		[
-			SNew(SButton).ContentPadding(FMargin(6, 1)).ButtonColorAndOpacity(FLinearColor(0.45f, 0.35f, 0.05f))
+			SNew(SButton).ContentPadding(FMargin(8, 2)).ButtonColorAndOpacity(CoHUI::ButtonTint())
 			.OnClicked_Lambda([this, W, WayName]()
 			{
 				if (UCoHStoryComponent* C = Owner.Get())
@@ -385,7 +373,7 @@ TSharedRef<SWidget> SCoHNavPanel::Row(const FString& Key, const FString& Head, c
 			[CoHNav::Label(TEXT("Set waypoint"), FLinearColor::White, 9, true)]
 		];
 	}
-	return SNew(SButton).ButtonColorAndOpacity(bSel ? FLinearColor(0.1f, 0.25f, 0.45f, 0.9f) : FLinearColor(0.05f, 0.08f, 0.14f, 0.6f)).ContentPadding(FMargin(6, 4))
+	return SNew(SButton).ButtonColorAndOpacity(bSel ? CoHUI::ButtonTint(true) : FLinearColor(0.06f, 0.12f, 0.24f, 0.72f)).ContentPadding(FMargin(6, 4))
 		.OnClicked_Lambda([this, Key]() { Selected = Selected == Key ? FString() : Key; Rebuild(); return FReply::Handled(); })
 		[Box];
 }
@@ -398,7 +386,7 @@ void SCoHNavPanel::Rebuild()
 	static const TMap<FString, FString> Titles = { { TEXT("contacts"), TEXT("Contacts") }, { TEXT("missions"), TEXT("Missions") },
 		{ TEXT("clues"), TEXT("Clues") }, { TEXT("souvenirs"), TEXT("Souvenirs") }, { TEXT("badges"), TEXT("Badges") }, { TEXT("map"), TEXT("Map") } };
 	const FString* T = Titles.Find(Tab);
-	Title->SetText(FText::FromString(T ? *T : Tab));
+	TitleText = T ? *T : Tab;
 	const UCoHStoryComponent* C = Owner.Get();
 	const UCoHHeroProgress* P = C ? C->Progress() : nullptr;
 	if (!P || !P->bHasRecord) { Body->AddSlot().AutoHeight()[CoHNav::Label(TEXT("No hero loaded."), CoHNav::Dim)]; return; }
@@ -489,7 +477,7 @@ void SCoHNavPanel::BuildBadges(SScrollBox& Scroll)
 		[CoHNav::Label(FString::Printf(TEXT("%d of %d badges"), Mine.Owned.Num(), B->Badges.Num()), CoHNav::Text, 10)]
 		+ SHorizontalBox::Slot().AutoWidth()
 		[
-			SNew(SButton).ContentPadding(FMargin(6, 1)).OnClicked_Lambda([this]() { bEarnedOnly = !bEarnedOnly; Rebuild(); return FReply::Handled(); })
+			SNew(SButton).ContentPadding(FMargin(8, 2)).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this]() { bEarnedOnly = !bEarnedOnly; Rebuild(); return FReply::Handled(); })
 			[CoHNav::Label(bEarnedOnly ? TEXT("Show all") : TEXT("Earned only"), FLinearColor::White, 9, true)]
 		]
 	];

@@ -1,6 +1,7 @@
 #include "CoHItems.h"
 #include "CoHHeroProgress.h"
 #include "CoHPowers.h"
+#include "CoHUIArt.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -256,6 +257,14 @@ bool UCoHItems::Split(const FString& Item, FString& Id, int32& Level)
 
 float UCoHItems::Strength(const FCoHBoostDef& B, int32 EnhLevel, int32 HeroLevel) const
 {
+	if (B.Grade == TEXT("IO"))
+	{
+		// inventions: the class table at the enhancement's own level, whatever the hero's level, and never wear out
+		const UCoHPowerDatabase* DB = UCoHPowerDatabase::Get(this);
+		const FCoHClassDef* C = DB ? DB->FindClass(TEXT("Class_Blaster")) : nullptr;
+		const float T = C ? C->TableValue(B.Table, EnhLevel) : 0.f;
+		return T > 0.f ? T : 0.33f;
+	}
 	const int32 Diff = EnhLevel - HeroLevel;
 	float E = 1.f;
 	if (Diff > 0 && Above.Num()) E = Above[FMath::Min(Diff, Above.Num() - 1)];
@@ -263,14 +272,6 @@ float UCoHItems::Strength(const FCoHBoostDef& B, int32 EnhLevel, int32 HeroLevel
 	{
 		if (-Diff > 3) return 0.f;      // red: too far below the hero to work
 		if (Below.Num()) E = Below[FMath::Min(-Diff, Below.Num() - 1)];
-	}
-	if (B.Grade == TEXT("IO"))
-	{
-		// inventions: the class table at the enhancement's own level, whatever the hero's level
-		const UCoHPowerDatabase* DB = UCoHPowerDatabase::Get(this);
-		const FCoHClassDef* C = DB ? DB->FindClass(TEXT("Class_Blaster")) : nullptr;
-		const float T = C ? C->TableValue(B.Table, EnhLevel) : 0.f;
-		return T > 0.f ? T : 0.33f;      // inventions never wear out
 	}
 	return B.Scale * E;
 }
@@ -361,7 +362,11 @@ public:
 			[
 				SAssignNew(Window, SBox).WidthOverride(760).MaxDesiredHeight(640).Visibility(EVisibility::Collapsed)
 				[
-					SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.03f, 0.06f, 0.16f, 0.94f)).Padding(14)
+					SNew(SCoHWindow)
+					.Title_Lambda([this]() { return FText::FromString(WindowTitle); })
+					.WindowKey(TEXT("Enhancements"))
+					.bShowClose(true)
+					.OnClose_Lambda([this]() { Close(); })
 					[
 						SAssignNew(Body, SVerticalBox)
 					]
@@ -391,6 +396,7 @@ private:
 	bool bStoreMode = false, bInventMode = false;
 	int32 Selected = INDEX_NONE;
 	FString LastSig;
+	FString WindowTitle = TEXT("Enhancements");
 
 	FString Signature() const
 	{
@@ -405,15 +411,15 @@ private:
 		return Out + E->StoreTitle + FString::FromInt(E->StoreRows.Num());
 	}
 
-	static TSharedRef<SWidget> Label(const FString& T, FLinearColor C = FLinearColor(0.85f, 0.92f, 1.f), int32 Size = 11, bool bBold = false)
+	static TSharedRef<SWidget> Label(const FString& T, FLinearColor C = FLinearColor(0.88f, 0.94f, 1.f), int32 Size = 11, bool bBold = false)
 	{
-		return SNew(STextBlock).Text(FText::FromString(T)).ColorAndOpacity(C).Font(FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size));
+		return SNew(STextBlock).Text(FText::FromString(T)).ColorAndOpacity(C).Font(CoHUI::Font(float(Size) + 2.f, bBold));
 	}
-	TSharedRef<SWidget> Button(const FString& T, TFunction<void()> Do, FLinearColor C = FLinearColor(0.2f, 0.35f, 0.6f))
+	TSharedRef<SWidget> Button(const FString& T, TFunction<void()> Do, FLinearColor C = CoHUI::ButtonTint())
 	{
-		return SNew(SButton).ButtonColorAndOpacity(C).ContentPadding(FMargin(6, 2))
+		return SNew(SButton).ButtonColorAndOpacity(C).ContentPadding(FMargin(8, 3))
 			.OnClicked_Lambda([Do]() { Do(); return FReply::Handled(); })
-			[Label(T, FLinearColor::White, 10)];
+			[Label(T, FLinearColor::White, 10, true)];
 	}
 
 	void BuildInventions(UCoHEnhancements* E, const FCoHBoostState& S, const UCoHItems& I, const UCoHHeroProgress& HP, TSharedRef<SScrollBox> Scroll)
@@ -444,8 +450,8 @@ private:
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[Label(Line, bOk ? FLinearColor(0.85f, 1.f, 0.85f) : FLinearColor(0.7f, 0.75f, 0.85f), 10)]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0)[Button(TEXT("Craft"), [E, Id]() { E->ServerCraft(Id); }, bOk ? FLinearColor(0.2f, 0.5f, 0.3f) : FLinearColor(0.2f, 0.22f, 0.28f))]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0)[Button(TEXT("Sell"), [E, Id]() { E->ServerTrashRecipe(Id); }, FLinearColor(0.45f, 0.3f, 0.15f))]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0)[Button(TEXT("Craft"), [WeakE = TWeakObjectPtr<UCoHEnhancements>(E), Id]() { if (WeakE.IsValid()) WeakE->ServerCraft(Id); }, bOk ? FLinearColor(0.2f, 0.5f, 0.3f) : FLinearColor(0.2f, 0.22f, 0.28f))]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0)[Button(TEXT("Sell"), [WeakE = TWeakObjectPtr<UCoHEnhancements>(E), Id]() { if (WeakE.IsValid()) WeakE->ServerTrashRecipe(Id); }, FLinearColor(0.45f, 0.3f, 0.15f))]
 			];
 		}
 		Scroll->AddSlot().Padding(0, 10, 0, 2)[Label(FString::Printf(TEXT("Salvage (%d / %d)"), S.Salvage.Num(), I.SalvageRoom(HP.Hero.Level)), FLinearColor(0.55f, 0.85f, 1.f), 12, true)];
@@ -456,7 +462,7 @@ private:
 			const FCoHSalvageDef* D = I.Salvage.Find(K);
 			const FString Id = K;
 			const FLinearColor Col = !D ? FLinearColor(0.25f, 0.4f, 0.7f) : D->Rarity == TEXT("Rare") ? FLinearColor(0.6f, 0.35f, 0.1f) : D->Rarity == TEXT("Uncommon") ? FLinearColor(0.45f, 0.4f, 0.1f) : FLinearColor(0.25f, 0.4f, 0.7f);
-			Wrap->AddSlot().Padding(2)[Button(FString::Printf(TEXT("%s x%d"), *I.SalvageName(K), Have[K]), [E, Id]() { E->ServerTrashSalvage(Id); }, Col)];
+			Wrap->AddSlot().Padding(2)[Button(FString::Printf(TEXT("%s x%d"), *I.SalvageName(K), Have[K]), [WeakE = TWeakObjectPtr<UCoHEnhancements>(E), Id]() { if (WeakE.IsValid()) WeakE->ServerTrashSalvage(Id); }, Col)];
 		}
 		Scroll->AddSlot()[Wrap];
 		Scroll->AddSlot().Padding(0, 4)[Label(TEXT("Click a salvage piece to sell one. Crafted enhancements go to the enhancement tray."), FLinearColor(0.7f, 0.75f, 0.85f), 9)];
@@ -472,10 +478,10 @@ private:
 		const UCoHPowerComponent* C = E ? E->Powers() : nullptr;
 		const UCoHPowerDatabase* DB = UCoHPowerDatabase::Get(E);
 		const UCoHHeroProgress* HP = E ? E->Progress() : nullptr;
+		WindowTitle = bStoreMode && E ? E->StoreTitle : FString(bInventMode ? TEXT("Inventions") : TEXT("Enhancements"));
 		TSharedRef<SHorizontalBox> Head = SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1.f)[Label(bStoreMode && E ? E->StoreTitle : FString(bInventMode ? TEXT("Inventions") : TEXT("Enhancements")), FLinearColor(0.55f, 0.85f, 1.f), 15, true)]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)[Button(bInventMode ? TEXT("Enhancements") : TEXT("Inventions"), [this]() { bInventMode = !bInventMode; bStoreMode = false; Selected = INDEX_NONE; Rebuild(); }, FLinearColor(0.35f, 0.3f, 0.55f))]
-			+ SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Close"), [this]() { Close(); })];
+			+ SHorizontalBox::Slot().FillWidth(1.f)[SNullWidget::NullWidget]
+			+ SHorizontalBox::Slot().AutoWidth()[Button(bInventMode ? TEXT("Enhancements") : TEXT("Inventions"), [this]() { bInventMode = !bInventMode; bStoreMode = false; Selected = INDEX_NONE; Rebuild(); }, CoHUI::ButtonTint(bInventMode))];
 		Body->AddSlot().AutoHeight().Padding(0, 0, 0, 6)[Head];
 		if (!E || !S || !I || !C || !DB || !HP) { Body->AddSlot().AutoHeight()[Label(TEXT("No hero loaded."))]; return; }
 		Body->AddSlot().AutoHeight().Padding(0, 0, 0, 6)[Label(FString::Printf(TEXT("Influence %d    Slots to place: %d    %s"), HP->Hero.Influence, E->SlotsLeft(),
@@ -499,7 +505,7 @@ private:
 				[
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[Label(Name)]
-					+ SHorizontalBox::Slot().AutoWidth()[Button(FString::Printf(TEXT("Buy %s inf"), *Parts[2]), [E, r]() { E->ServerBuy(r); }, FLinearColor(0.2f, 0.5f, 0.3f))]
+					+ SHorizontalBox::Slot().AutoWidth()[Button(FString::Printf(TEXT("Buy %s inf"), *Parts[2]), [WeakE = TWeakObjectPtr<UCoHEnhancements>(E), r]() { if (WeakE.IsValid()) WeakE->ServerBuy(r); }, FLinearColor(0.2f, 0.5f, 0.3f))]
 				];
 			}
 		}
@@ -517,15 +523,15 @@ private:
 				{
 					const FString Item = Ps && Ps->Enh.IsValidIndex(k) ? Ps->Enh[k] : FString();
 					const FName PowerId = Id;
-					Row->AddSlot().AutoWidth().Padding(2, 0)[Button(Item.IsEmpty() ? TEXT("  empty  ") : I->Label(Item), [this, E, PowerId, k]()
+					Row->AddSlot().AutoWidth().Padding(2, 0)[Button(Item.IsEmpty() ? TEXT("  empty  ") : I->Label(Item), [this, WeakE = TWeakObjectPtr<UCoHEnhancements>(E), PowerId, k]()
 					{
-						if (Selected != INDEX_NONE) { E->ServerSlot(Selected, PowerId, k); Selected = INDEX_NONE; }
+						if (Selected != INDEX_NONE && WeakE.IsValid()) { WeakE->ServerSlot(Selected, PowerId, k); Selected = INDEX_NONE; }
 					}, Item.IsEmpty() ? FLinearColor(0.15f, 0.18f, 0.25f) : FLinearColor(0.25f, 0.4f, 0.7f))];
 				}
 				if (N < 6 && E->SlotsLeft() > 0)
 				{
 					const FName PowerId = Id;
-					Row->AddSlot().AutoWidth().Padding(6, 0)[Button(TEXT("+ slot"), [E, PowerId]() { E->ServerAddSlot(PowerId); }, FLinearColor(0.45f, 0.4f, 0.1f))];
+					Row->AddSlot().AutoWidth().Padding(6, 0)[Button(TEXT("+ slot"), [WeakE = TWeakObjectPtr<UCoHEnhancements>(E), PowerId]() { if (WeakE.IsValid()) WeakE->ServerAddSlot(PowerId); }, FLinearColor(0.45f, 0.4f, 0.1f))];
 				}
 				Scroll->AddSlot().Padding(0, 2)[Row];
 			}
@@ -545,8 +551,8 @@ private:
 		{
 			const int32 T = Selected;
 			TSharedRef<SHorizontalBox> Acts = SNew(SHorizontalBox);
-			if (bStoreMode) Acts->AddSlot().AutoWidth().Padding(2)[Button(FString::Printf(TEXT("Sell for %d inf"), I->SellPrice(S->Inventory[T])), [this, E, T]() { E->ServerSell(T); Selected = INDEX_NONE; }, FLinearColor(0.2f, 0.5f, 0.3f))];
-			Acts->AddSlot().AutoWidth().Padding(2)[Button(TEXT("Trash"), [this, E, T]() { E->ServerTrash(T); Selected = INDEX_NONE; }, FLinearColor(0.5f, 0.15f, 0.15f))];
+			if (bStoreMode) Acts->AddSlot().AutoWidth().Padding(2)[Button(FString::Printf(TEXT("Sell for %d inf"), I->SellPrice(S->Inventory[T])), [this, WeakE = TWeakObjectPtr<UCoHEnhancements>(E), T]() { if (WeakE.IsValid()) WeakE->ServerSell(T); Selected = INDEX_NONE; }, FLinearColor(0.2f, 0.5f, 0.3f))];
+			Acts->AddSlot().AutoWidth().Padding(2)[Button(TEXT("Trash"), [this, WeakE = TWeakObjectPtr<UCoHEnhancements>(E), T]() { if (WeakE.IsValid()) WeakE->ServerTrash(T); Selected = INDEX_NONE; }, FLinearColor(0.5f, 0.15f, 0.15f))];
 			Body->AddSlot().AutoHeight().Padding(0, 4, 0, 0)[Acts];
 		}
 	}
@@ -567,12 +573,18 @@ FCoHBoostState* UCoHEnhancements::MutableState() const { UCoHHeroProgress* P = P
 void UCoHEnhancements::BeginPlay()
 {
 	Super::BeginPlay();
+	EnsureLocalUI();
+}
+
+void UCoHEnhancements::EnsureLocalUI()
+{
+	if (Panel.IsValid()) return;
 	const APawn* Pawn = Cast<APawn>(GetOwner());
 	if (Pawn && Pawn->IsLocallyControlled() && GEngine && GEngine->GameViewport)
 	{
 		Panel = SNew(SCoHEnhPanel).Owner(this);
 		PanelHost = SNew(SWeakWidget).Visibility(EVisibility::SelfHitTestInvisible).PossiblyNullContent(Panel);
-		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 9);
+		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 26);
 	}
 }
 

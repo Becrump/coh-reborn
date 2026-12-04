@@ -16,6 +16,16 @@
 
 class UCoHPowerComponent;
 
+/** Lightweight appearance state replicated to all peers so remote players see costume, gear, and power styles without copying inventory/badges/story. */
+USTRUCT()
+struct FCoHReplicatedAppearance
+{
+	GENERATED_BODY()
+	UPROPERTY() FString Preset;
+	UPROPERTY() FCoHCostume Costume;
+	UPROPERTY() TArray<FCoHPowerLook> Looks;
+};
+
 UCLASS(ClassGroup = CoH, meta = (BlueprintSpawnableComponent))
 class COHREBORN_API UCoHHeroProgress : public UActorComponent
 {
@@ -24,6 +34,7 @@ public:
 	UCoHHeroProgress();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_Hero, Category = "CoH|Hero") FCoHHeroRecord Hero;
+	UPROPERTY(ReplicatedUsing = OnRep_Appearance) FCoHReplicatedAppearance Appearance;
 	/** The owning player's PC: the hero file in Saved/Heroes the host's saves go to; empty: never saved. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CoH|Hero") FString SaveFile;
 	/** Host: the player's hero file name (sent on joining); names the host's backup folder. */
@@ -64,6 +75,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CoH|Hero") void Pick(FName Power);
 	/** Writes the hero file now (the customize panel calls it when it closes, so powers keep their look). */
 	UFUNCTION(BlueprintCallable, Category = "CoH|Hero") void SaveLooks();
+	/** Writes the hero file now so standalone / HQ Terminal costume and Mutable edits persist. */
+	UFUNCTION(BlueprintCallable, Category = "CoH|Hero") void SaveCostume();
 	UFUNCTION(BlueprintCallable, Category = "CoH|Hero") void UseInspiration(int32 Index);
 	UFUNCTION(Server, Reliable) void ServerTrain();
 	/** Respec (/respec): every power pick and enhancement slot is chosen again;
@@ -83,6 +96,7 @@ public:
 	void SaveLocal();
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	static UCoHHeroProgress* Of(const AActor* A);
 	/** Server: a villain was defeated: XP and influence to the heroes who
 	 *  fought it, by their share of the damage (each hero is its own team
@@ -92,7 +106,13 @@ public:
 private:
 	UCoHPowerComponent* Powers() const;
 	void Say(const FString& Text, FLinearColor Colour) const;
+	void SyncAppearance();
+	void RequestSave(bool bImmediate = false);
+	void FlushPendingSave();
 	UFUNCTION() void OnRep_Hero();
+	UFUNCTION() void OnRep_Appearance();
+	FTimerHandle SaveDebounceTimer;
+	bool bSavePending = false;
 	/** The power component's styles as saved looks, and back. */
 	TArray<FCoHPowerLook> LooksFromStyles() const;
 	void ApplyLooks(const TArray<FCoHPowerLook>& Looks);

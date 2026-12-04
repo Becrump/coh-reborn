@@ -72,5 +72,7 @@ public:
 	TObjectPtr<UMaterialParameterCollection> NightCollection;
 
 private:
-	void Apply(float NightFactor);
+	void ApplyStatic();
+	void ApplyNight(float NightFactor);
+	float LastNightFactor = -1.f;
 };

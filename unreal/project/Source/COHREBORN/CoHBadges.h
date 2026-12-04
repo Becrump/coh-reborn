@@ -20,7 +20,7 @@ struct FCoHBadgeDef
 	TArray<FString> Requires;
 };
 
-struct FCoHBadgeSpot { FString Name; FVector Pos = FVector::ZeroVector; };
+struct FCoHBadgeSpot { FString Name, Zone; FVector Pos = FVector::ZeroVector; };
 
 UCLASS(Config = Game)
 class COHREBORN_API UCoHBadges : public UGameInstanceSubsystem, public FTickableGameObject

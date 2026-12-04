@@ -17,6 +17,7 @@ class USpotLightComponent;
 class UPointLightComponent;
 class UStaticMeshComponent;
 class UExponentialHeightFogComponent;
+class UWindDirectionalSourceComponent;
 
 UCLASS(Config = Game)
 class COHREBORN_API ACoHHeroStage : public AActor
@@ -40,6 +41,24 @@ public:
 	void ResetTurn();
 	/** "Play on hero": the hero turns side-on and uses the power at a dummy. */
 	void PlayPower(FName Power);
+	/** Hero Creator fit-testing: trigger a basic pose/animation (Auto, Idle, Combat, Run, Jump, Punch, Kick, Flex, TPose, Reset). */
+	void PlayTestAnim(FName AnimKey);
+	/** Immediately ground and reset the showcase hero pose and rotation to front. */
+	void ResetPose();
+	/** Switch pedestal camera between full-body view and face/upper-body close-up. */
+	void SetCameraFocus(bool bFaceCloseUp);
+	bool IsFaceFocus() const { return CameraPreset == 1; }
+	/** Camera focus presets: 0=Full Body, 1=Face/Head, 2=Torso/Hands, 3=Legs/Boots. */
+	void SetCameraPreset(int32 InPreset);
+	int32 CameraPresetIndex() const { return CameraPreset; }
+	/** Mouse-wheel zoom on pedestal viewport. */
+	void ZoomCamera(float WheelDelta);
+	/** Stage lighting presets: 0=HQ Briefing, 1=Daylight Studio, 2=Dark Glow. */
+	void SetLightingPreset(int32 InPreset);
+	int32 LightingPresetIndex() const { return LightingPreset; }
+	/** Stage wind presets for Chaos Cloth & runtime cloth sim: 0=Off, 1=Breeze, 2=Gale. */
+	void SetWindPreset(int32 InPreset);
+	int32 WindPresetIndex() const { return WindPreset; }
 
 	// ---- tuning (DefaultGame.ini [/Script/COHREBORN.CoHHeroStage]); the
 	// light values are guesses until the first run on the PC
@@ -68,10 +87,15 @@ private:
 	UPROPERTY() TObjectPtr<UPointLightComponent> Under;
 	UPROPERTY() TArray<TObjectPtr<USpotLightComponent>> Searchlights;
 	UPROPERTY() TObjectPtr<UExponentialHeightFogComponent> Fog;
+	UPROPERTY() TObjectPtr<UWindDirectionalSourceComponent> Wind;
 	UPROPERTY(Transient) TObjectPtr<ACoHHeroCharacter> StageHero;
 
 	FString Shown;
 	bool bShownOnce = false;
+	int32 CameraPreset = 0;     // 0=Full, 1=Face, 2=Torso, 3=Legs
+	float CameraZoomOffset = 0.f;
+	int32 LightingPreset = 0;   // 0=HQ Briefing, 1=Daylight Studio, 2=Dark Glow
+	int32 WindPreset = 0;       // 0=Off, 1=Breeze, 2=Gale
 	float Yaw = 0.f;            // the player's turn, added to RestYaw
 	float PowerFaceTime = 0.f;  // seconds left side-on after "Play on hero"
 	float Time = 0.f;

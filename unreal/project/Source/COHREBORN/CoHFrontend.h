@@ -166,6 +166,8 @@ public:
 	void RefreshNow();
 	/** Bumped whenever the list changes shape (the widget rebuilds rows). */
 	int32 ServersRevision() const { return Revision; }
+	/** Bumped only when the hero roster or selected hero changes. */
+	int32 HeroesRevision() const { return HeroRevision; }
 
 	// ---- play
 	/** Join a saved server. An empty Password uses the remembered one. */
@@ -198,6 +200,7 @@ public:
 	void QuitGame();
 	/** Esc in game: Return to HQ / Quit / Keep playing. */
 	void ToggleLeaveMenu(class APlayerController* PC);
+	void CloseLeaveMenu();
 	/** The F10 graphics & city life panel, from the HQ's Settings tab. */
 	void OpenGraphics();
 
@@ -212,6 +215,9 @@ public:
 	TArray<FString> StarterClasses() const;
 	/** Copies a starter into Saved/Heroes/<Name>.json and picks it. */
 	bool CreateHero(const FString& Name, const FString& StarterClass, FString& OutError);
+	/** Creates a level-1 custom hero with full CoH Origin/Archetype/Powersets and CoHModular body. */
+	bool CreateHeroCustom(const FString& Name, const FString& ArchetypeClass, const FString& Origin,
+		const FString& PrimarySet, const FString& SecondarySet, const FString& CoHBody, FString& OutError);
 	/** The hero's rivals (empty when it has none yet). Nemesis first. */
 	TArray<FCoHRivalCard> Rivals(const FString& HeroFile) const;
 
@@ -221,6 +227,8 @@ public:
 	class ACoHHeroCharacter* StageHero() const;
 	/** Write the pedestal hero's power looks to its file (the terminal's Save). */
 	void SaveStageLooks();
+	/** Write the pedestal hero's body/costume/gear edits to its file. */
+	void SaveStageCostume();
 
 	// ---- messages
 	FString LastError() const { return ErrorText; }
@@ -258,6 +266,7 @@ private:
 	FCoHHostSettings LastHost;
 	FString ErrorText;
 	int32 Revision = 0;
+	int32 HeroRevision = 0;
 
 	FCoHBeaconClient Client;
 	FCoHBeaconHost HostBeacon;

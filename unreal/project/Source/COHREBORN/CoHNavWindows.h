@@ -35,8 +35,8 @@ public:
 private:
 	TWeakObjectPtr<UCoHStoryComponent> Owner;
 	TSharedPtr<SBox> Window, Compass;
-	TSharedPtr<STextBlock> Title;
 	TSharedPtr<SVerticalBox> Body;
+	FString TitleText = TEXT("Missions");
 	FString Tab = TEXT("missions");
 	FString Selected;
 	FString LastSig;

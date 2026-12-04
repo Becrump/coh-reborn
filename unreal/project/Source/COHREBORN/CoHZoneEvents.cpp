@@ -147,7 +147,7 @@ void ACoHZoneEvents::Announce(const FString& Text, const FVector* Near, float Ra
 	{
 		if (Near && FVector::Dist2D(P->GetActorLocation(), *Near) > RadiusCm) continue;
 		if (UCoHSocial* S = UCoHSocial::Of(P)) S->Tell(ECoHChat::System, FString(), Text);
-		if (UCoHPowerComponent* C = UCoHPowerComponent::Of(P)) C->MulticastText(Text, FLinearColor(1.f, 0.55f, 0.3f));
+		if (UCoHPowerComponent* C = UCoHPowerComponent::Of(P)) C->ClientText(Text, FLinearColor(1.f, 0.55f, 0.3f));
 	}
 }
 

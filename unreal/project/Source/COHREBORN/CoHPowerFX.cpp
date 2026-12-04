@@ -1,4 +1,5 @@
 #include "CoHPowerFX.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -19,6 +20,14 @@ ACoHPowerFX::ACoHPowerFX()
 	Mesh->SetCastShadow(false);
 	Mesh->SetVisibility(false);
 	RootComponent = Mesh;
+
+	Light = CreateDefaultSubobject<UPointLightComponent>(TEXT("Light"));
+	Light->SetupAttachment(Mesh);
+	Light->SetMobility(EComponentMobility::Movable);
+	Light->SetCastShadows(false);
+	Light->SetIntensityUnits(ELightUnits::Candelas);
+	Light->SetIntensity(0.f);
+	Light->SetVisibility(false);
 }
 
 ACoHPowerFX* ACoHPowerFX::Make(AActor* Owner, FVector Where, FLinearColor InColour, bool bSphere)
@@ -39,6 +48,11 @@ ACoHPowerFX* ACoHPowerFX::Make(AActor* Owner, FVector Where, FLinearColor InColo
 		FX->Mesh->SetMaterial(0, FX->Mat);
 	}
 	FX->Colour = InColour;
+	if (FX->Light)
+	{
+		FX->Light->SetLightColor(InColour, false);
+		FX->Light->SetSourceRadius(25.f);
+	}
 	return FX;
 }
 
@@ -51,6 +65,8 @@ void ACoHPowerFX::Bolt(AActor* Owner, FVector From, FVector To, FLinearColor Col
 	FX->StartScale = FX->EndScale = FVector(0.25f);
 	FX->Life = FX->Travel;
 	FX->BurstRadius = Radius;
+	FX->BaseIntensity = 55.f;
+	if (FX->Light) FX->Light->SetAttenuationRadius(550.f);
 }
 
 void ACoHPowerFX::Burst(AActor* Owner, FVector Where, float Radius, FLinearColor Colour, float Life, float Delay)
@@ -60,6 +76,8 @@ void ACoHPowerFX::Burst(AActor* Owner, FVector Where, float Radius, FLinearColor
 	FX->Delay = Delay; FX->Life = Life;
 	FX->StartScale = FVector(0.1f);
 	FX->EndScale = FVector(FMath::Max(Radius, 40.f) / 50.f);   // the engine sphere is 100 cm across
+	FX->BaseIntensity = FMath::Clamp(45.f + Radius * 0.25f, 50.f, 160.f);
+	if (FX->Light) FX->Light->SetAttenuationRadius(FMath::Clamp(Radius * 3.2f, 450.f, 1300.f));
 }
 
 void ACoHPowerFX::Cone(AActor* Owner, FVector From, FVector Dir, float Range, float Arc, FLinearColor Colour, float Delay)
@@ -74,6 +92,8 @@ void ACoHPowerFX::Cone(AActor* Owner, FVector From, FVector Dir, float Range, fl
 	FX->Delay = Delay; FX->Life = 0.45f;
 	FX->StartScale = FVector(Width * 0.2f, Width * 0.2f, Range / 100.f * 0.3f);
 	FX->EndScale = FVector(Width, Width * 0.35f, Range / 100.f);
+	FX->BaseIntensity = 75.f;
+	if (FX->Light) FX->Light->SetAttenuationRadius(FMath::Clamp(Range * 1.15f, 500.f, 1100.f));
 }
 
 FName ACoHPowerFX::SocketFor(ECoHEmitter Emitter)
@@ -137,6 +157,11 @@ void ACoHPowerFX::Tick(float Dt)
 	const float A = FMath::Clamp(Age / FMath::Max(Life, 0.01f), 0.f, 1.f);
 	if (bMoving)
 	{
+		if (Light)
+		{
+			Light->SetIntensity(BaseIntensity);
+			Light->SetVisibility(true);
+		}
 		SetActorLocation(FMath::Lerp(From, To, A));
 		SetActorScale3D(StartScale);
 		if (A >= 1.f)
@@ -146,6 +171,12 @@ void ACoHPowerFX::Tick(float Dt)
 			Destroy();
 		}
 		return;
+	}
+	if (Light)
+	{
+		const float Fade = 1.f - A;
+		Light->SetIntensity(BaseIntensity * Fade * Fade);
+		Light->SetVisibility(Fade > 0.02f);
 	}
 	SetActorScale3D(FMath::Lerp(StartScale, EndScale, FMath::Sqrt(A)));
 	if (Mat) Mat->SetScalarParameterValue(TEXT("Opacity"), 1.f - A);

@@ -11,6 +11,7 @@
 
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
+class UPointLightComponent;
 
 UCLASS(NotPlaceable, Transient)
 class COHREBORN_API ACoHPowerFX : public AActor
@@ -36,9 +37,10 @@ private:
 	static ACoHPowerFX* Make(AActor* Owner, FVector Where, FLinearColor Colour, bool bSphere);
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Mesh;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Mat;
+	UPROPERTY() TObjectPtr<UPointLightComponent> Light;
 	FVector From, To;
 	FVector StartScale = FVector(0.2f), EndScale = FVector(0.2f);
-	float Delay = 0, Travel = 0, Life = 0.5f, Age = 0, BurstRadius = 0;
+	float Delay = 0, Travel = 0, Life = 0.5f, Age = 0, BurstRadius = 0, BaseIntensity = 55.f;
 	FLinearColor Colour;
 	bool bMoving = false;
 };

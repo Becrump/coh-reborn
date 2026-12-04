@@ -1,0 +1,255 @@
+#include "CoHCombat.h"
+#include "AIController.h"
+#include "Animation/AnimSequence.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NavigationSystem.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "TimerManager.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#if WITH_EDITOR
+#include "PhysicsAssetUtils.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#endif
+ACoHCombatEnemy::ACoHCombatEnemy()
+{
+ PrimaryActorTick.bCanEverTick=true; PrimaryActorTick.TickInterval=.1f;
+ AIControllerClass=AAIController::StaticClass(); AutoPossessAI=EAutoPossessAI::PlacedInWorldOrSpawned;
+ GetCapsuleComponent()->InitCapsuleSize(36.f,90.f);
+ GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ GetMesh()->SetCanEverAffectNavigation(false);
+ GetCharacterMovement()->bOrientRotationToMovement=true;
+ GetCharacterMovement()->RotationRate=FRotator(0,540,0);
+ GetCharacterMovement()->MaxWalkSpeed=360;
+ Tags.Add(TEXT("CoHCombatEnemy"));
+}
+void ACoHCombatEnemy::InitializeFromPreview(AActor* Preview,const TMap<FString,FString>& Clips)
+{
+ Home=GetActorLocation();
+ auto* Source=Preview->FindComponentByClass<USkeletalMeshComponent>();
+ if (!Source) return;
+ GetMesh()->SetSkeletalMeshAsset(Source->GetSkeletalMeshAsset());
+ GetMesh()->SetRelativeLocation(FVector(0,0,-90));
+ GetMesh()->SetRelativeScale3D(Source->GetComponentScale());
+ // CoH exports carry a 180-degree facing correction in their preview actor.
+ GetMesh()->SetRelativeRotation(FRotator(0,180,0));
+ for(int32 i=0;i<Source->GetNumMaterials();++i) GetMesh()->SetMaterial(i,Source->GetMaterial(i));
+ auto Load=[&](const TCHAR* Name)->UAnimSequence* {
+  const FString* Path=Clips.Find(Name);
+  auto* Clip=Path ? LoadObject<UAnimSequence>(nullptr,**Path) : nullptr;
+  return Clip && Clip->GetSkeleton()==Source->GetSkeletalMeshAsset()->GetSkeleton() ? Clip : nullptr;
+ };
+ IdleClip=Load(TEXT("idle"));RunClip=Load(TEXT("run"));AttackClip=Load(TEXT("attack"));HitClip=Load(TEXT("hit"));DeathClip=Load(TEXT("death"));
+ GetMesh()->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+ if(IdleClip) GetMesh()->PlayAnimation(IdleClip,true);
+ GetMesh()->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+ SpawnDefaultController();
+}
+bool ACoHCombatEnemy::CanSee(APawn* Pawn) const
+{
+ if(!Pawn) return false;
+ FHitResult Hit;FCollisionQueryParams Params(SCENE_QUERY_STAT(CoHEnemySight),false,this);
+ const FVector Eye=GetActorLocation()+FVector(0,0,55);
+ return !GetWorld()->LineTraceSingleByChannel(Hit,Eye,Pawn->GetActorLocation(),ECC_Visibility,Params) || Hit.GetActor()==Pawn;
+}
+void ACoHCombatEnemy::SetState(ECoHEnemyState Next)
+{
+ if(State==Next) return;
+ State=Next;
+ UAnimSequence* Clip=Next==ECoHEnemyState::Chase || Next==ECoHEnemyState::ReturnHome ? RunClip : Next==ECoHEnemyState::Attack ? AttackClip : Next==ECoHEnemyState::Hit ? HitClip : Next==ECoHEnemyState::Dead ? DeathClip : IdleClip;
+ if(!Clip) Clip=IdleClip;
+ if(Clip) GetMesh()->PlayAnimation(Clip,Next==ECoHEnemyState::Idle || Next==ECoHEnemyState::Chase || Next==ECoHEnemyState::ReturnHome);
+}
+void ACoHCombatEnemy::Tick(float Delta)
+{
+ Super::Tick(Delta);
+ if(bRagdoll || State==ECoHEnemyState::Dead || State==ECoHEnemyState::Hit || State==ECoHEnemyState::Attack) return;
+ auto* AI=Cast<AAIController>(GetController()); if(!AI) return;
+ APawn* Player=UGameplayStatics::GetPlayerPawn(this,0);
+ if(!IsValid(Player)) return;
+ if(FVector::DistSquared(GetActorLocation(),Home)>FMath::Square(LeashRange) || (Target && FVector::DistSquared(Player->GetActorLocation(),Home)>FMath::Square(LeashRange*1.2f)))
+ {Target=nullptr;SetState(ECoHEnemyState::ReturnHome);}
+ if(State==ECoHEnemyState::ReturnHome)
+ {
+  if(FVector::DistSquared(GetActorLocation(),Home)<FMath::Square(110.f)){AI->StopMovement();SetState(ECoHEnemyState::Idle);}
+  else if(GetWorld()->GetTimeSeconds()>NextPathTime){AI->MoveToLocation(Home,50);NextPathTime=GetWorld()->GetTimeSeconds()+.5;}
+  return;
+ }
+ if(!Target && FVector::DistSquared(Player->GetActorLocation(),GetActorLocation())<FMath::Square(AggroRange) && CanSee(Player)) Target=Player;
+ if(!Target){SetState(ECoHEnemyState::Idle);return;}
+ const float Distance=FVector::Dist(GetActorLocation(),Target->GetActorLocation());
+ if(Distance<=AttackRange && CanSee(Target))
+ {
+  AI->StopMovement();GetCharacterMovement()->StopMovementImmediately();
+  FVector Aim=Target->GetActorLocation()-GetActorLocation();Aim.Z=0;SetActorRotation(Aim.Rotation());
+  if(GetWorld()->GetTimeSeconds()>=NextAttackTime)
+  {
+   SetState(ECoHEnemyState::Attack);NextAttackTime=GetWorld()->GetTimeSeconds()+AttackCooldown;
+   const float Duration=AttackClip ? FMath::Max(.35f,AttackClip->GetPlayLength()) : .8f;
+   GetWorldTimerManager().SetTimer(AttackTimer,this,&ACoHCombatEnemy::LandAttack,Duration*.4f,false);
+   GetWorldTimerManager().SetTimer(ReactionTimer,this,&ACoHCombatEnemy::FinishReaction,Duration,false);
+  }
+  else SetState(ECoHEnemyState::Idle);
+ }
+ else
+ {
+  SetState(ECoHEnemyState::Chase);
+  if(GetWorld()->GetTimeSeconds()>=NextPathTime){AI->MoveToActor(Target,AttackRange*.7f);NextPathTime=GetWorld()->GetTimeSeconds()+.4;}
+ }
+}
+void ACoHCombatEnemy::LandAttack()
+{
+ if(State==ECoHEnemyState::Attack && IsValid(Target) && FVector::Dist(GetActorLocation(),Target->GetActorLocation())<=AttackRange+30 && CanSee(Target))
+  UGameplayStatics::ApplyDamage(Target,AttackDamage,GetController(),this,UDamageType::StaticClass());
+}
+void ACoHCombatEnemy::FinishReaction(){if(!bRagdoll && State!=ECoHEnemyState::Dead)SetState(ECoHEnemyState::Idle);}
+float ACoHCombatEnemy::TakeDamage(float Damage,const FDamageEvent& Event,AController* EventInstigator,AActor* Causer)
+{
+ if(IsDead() || Damage<=0)return 0;
+ Health=FMath::Max(0.f,Health-Damage);if (EventInstigator) Target=EventInstigator->GetPawn(); else Target=Cast<APawn>(Causer);
+ GetWorldTimerManager().ClearTimer(AttackTimer);GetWorldTimerManager().ClearTimer(ReactionTimer);
+ if(auto* AI=Cast<AAIController>(GetController()))AI->StopMovement();
+ if(Health<=0){SetState(ECoHEnemyState::Dead);GetCharacterMovement()->DisableMovement();GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);SetLifeSpan(10.f);
+ FVector Away=Causer ? GetActorLocation()-Causer->GetActorLocation() : GetActorForwardVector();
+ Away.Z=0; LaunchRagdoll(Away.GetSafeNormal()*240.f+FVector(0,0,120.f));}
+ else {SetState(ECoHEnemyState::Hit);GetWorldTimerManager().SetTimer(ReactionTimer,this,&ACoHCombatEnemy::FinishReaction,HitClip ? FMath::Max(.2f,HitClip->GetPlayLength()) : .35f,false);}
+ return Damage;
+}
+ACoHCombatDirector::ACoHCombatDirector(){PrimaryActorTick.bCanEverTick=true;PrimaryActorTick.TickInterval=.5f;}
+void ACoHCombatDirector::BeginPlay()
+{
+ Super::BeginPlay();FString Json;TSharedPtr<FJsonObject> Root;
+ if(FFileHelper::LoadFileToString(Json,*(FPaths::ProjectContentDir()/CatalogRelativePath)) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root))
+  for(const auto& Entry:Root->Values)
+  {const auto& Object=Entry.Value->AsObject();if(!Object)continue;TMap<FString,FString> Clips;for(const auto& C:Object->Values){FString Path;if(C.Value->TryGetString(Path))Clips.Add(FString(C.Key),Path);}Catalog.Add(FString(Entry.Key),MoveTemp(Clips));}
+ UE_LOG(LogTemp,Log,TEXT("CoH combat director loaded %d animation sets"),Catalog.Num());
+}
+void ACoHCombatDirector::Tick(float Delta)
+{
+ Super::Tick(Delta);APawn* Player=UGameplayStatics::GetPlayerPawn(this,0);if(!Player)return;
+ for(auto It=Active.CreateIterator();It;++It)
+ {
+  AActor* Preview=It.Key().Get();ACoHCombatEnemy* Enemy=It.Value().Get();
+  if(Enemy && Enemy->IsDead())Defeated.Add(It.Key());
+  if(!Enemy || FVector::DistSquared(Enemy->GetActorLocation(),Player->GetActorLocation())>FMath::Square(ActivationRadius+1200))
+  {if(Enemy)Enemy->Destroy();if(Preview && !Defeated.Contains(It.Key()))Preview->SetActorHiddenInGame(false);It.RemoveCurrent();}
+ }
+ struct FCandidate{AActor* Actor;float Distance;};TArray<FCandidate> Candidates;
+ for(TActorIterator<AActor> It(GetWorld());It;++It)
+ {
+  AActor* A=*It;if(!A->ActorHasTag(TEXT("CoHCombatCandidate")) || A->IsHidden() || Active.Contains(A) || Defeated.Contains(A))continue;
+  const float D=FVector::DistSquared(A->GetActorLocation(),Player->GetActorLocation());if(D<FMath::Square(ActivationRadius))Candidates.Add({A,D});
+ }
+ Candidates.Sort([](const FCandidate& A,const FCandidate& B){return A.Distance<B.Distance;});
+ auto* Nav=FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+ for(const auto& Candidate:Candidates)
+ {
+  if(Active.Num()>=MaxActiveEnemies || !Nav)break;
+  AActor* Preview=Candidate.Actor;FString Costume;
+  for(const FName& Tag:Preview->Tags){const FString S=Tag.ToString();if(S.StartsWith(TEXT("Costume_")))Costume=S.Mid(8);}
+  const auto* Clips=Catalog.Find(Costume);if(!Clips)continue;
+  FNavLocation Ground;if(!Nav->ProjectPointToNavigation(Preview->GetActorLocation(),Ground,FVector(150,150,200)))continue;
+  FActorSpawnParameters Params;Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
+  auto* Enemy=GetWorld()->SpawnActor<ACoHCombatEnemy>(Ground.Location+FVector(0,0,92),FRotator(0,Preview->GetActorRotation().Yaw-180,0),Params);
+  if(!Enemy)continue;Enemy->InitializeFromPreview(Preview,*Clips);Preview->SetActorHiddenInGame(true);Active.Add(Preview,Enemy);
+ }
+ ActiveCount=Active.Num();
+}
+void ACoHCombatDirector::EndPlay(const EEndPlayReason::Type Reason)
+{
+ for(auto& Pair:Active){if(Pair.Key.IsValid() && !Defeated.Contains(Pair.Key))Pair.Key->SetActorHiddenInGame(false);if(Pair.Value.IsValid())Pair.Value->Destroy();}
+ Active.Empty();Super::EndPlay(Reason);
+}
+
+void ACoHCombatEnemy::BeginPlay()
+{
+ Super::BeginPlay();
+ Home=GetActorLocation();
+ SpawnDefaultController();
+ GetMesh()->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+ if (IdleClip) GetMesh()->PlayAnimation(IdleClip,true);
+}
+
+void ACoHCombatEnemy::LaunchRagdoll(FVector LaunchVelocity)
+{
+ USkeletalMeshComponent* BodyMesh = GetMesh();
+ UPhysicsAsset* Physics = BodyMesh->GetPhysicsAsset();
+ if (!Physics || Physics->SkeletalBodySetups.Num()==0)
+ {
+  UE_LOG(LogTemp, Warning, TEXT("CoH ragdoll unavailable: %s has no physics bodies"), *GetName());
+  if (!IsDead()) LaunchCharacter(LaunchVelocity,true,true);
+  return;
+ }
+ GetWorldTimerManager().ClearTimer(AttackTimer);
+ GetWorldTimerManager().ClearTimer(ReactionTimer);
+ if (auto* AI=Cast<AAIController>(GetController())) AI->StopMovement();
+ GetCharacterMovement()->StopMovementImmediately();
+ GetCharacterMovement()->DisableMovement();
+ GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ BodyMesh->SetCollisionProfileName(TEXT("Ragdoll"));
+ BodyMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+ BodyMesh->SetEnableGravity(true);
+ BodyMesh->SetAllBodiesSimulatePhysics(true);
+ BodyMesh->WakeAllRigidBodies();
+ BodyMesh->AddImpulse(LaunchVelocity,NAME_None,true);
+ bRagdoll=true;
+ RagdollStarted=GetWorld()->GetTimeSeconds();
+ if (!IsDead()) GetWorldTimerManager().SetTimer(RagdollTimer,this,&ACoHCombatEnemy::RecoverRagdoll,1.f,false);
+}
+void ACoHCombatEnemy::RecoverRagdoll()
+{
+ if (IsDead()) return;
+ USkeletalMeshComponent* BodyMesh=GetMesh();
+ const FVector Body=BodyMesh->GetBoneLocation(BodyMesh->GetBoneName(0));
+ FHitResult Floor;
+ FCollisionQueryParams Params(SCENE_QUERY_STAT(CoHRagdollLanding),false,this);
+ const bool bFloor=GetWorld()->LineTraceSingleByChannel(Floor,Body+FVector(0,0,40),Body-FVector(0,0,220),ECC_Visibility,Params) && Floor.ImpactNormal.Z>.5f;
+ const bool bSettled=BodyMesh->GetPhysicsLinearVelocity().Size()<160.f;
+ if ((!bFloor || !bSettled) && GetWorld()->GetTimeSeconds()-RagdollStarted<8.f)
+ {
+  GetWorldTimerManager().SetTimer(RagdollTimer,this,&ACoHCombatEnemy::RecoverRagdoll,.25f,false);
+  return;
+ }
+ BodyMesh->SetAllBodiesSimulatePhysics(false);
+ BodyMesh->SetSimulatePhysics(false);
+ BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ BodyMesh->AttachToComponent(GetCapsuleComponent(),FAttachmentTransformRules::KeepRelativeTransform);
+ BodyMesh->SetRelativeLocationAndRotation(FVector(0,0,-90),FRotator(0,180,0));
+ FVector Destination=bFloor ? Floor.ImpactPoint+FVector(0,0,92) : Home;
+ FHitResult Block;
+ if (GetWorld()->SweepSingleByChannel(Block,Destination,Destination,FQuat::Identity,ECC_Pawn,FCollisionShape::MakeCapsule(36,90),Params)) Destination=Home;
+ SetActorLocation(Destination,false,nullptr,ETeleportType::TeleportPhysics);
+ GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+ GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+ bRagdoll=false;
+ State=ECoHEnemyState::Hit;
+ SetState(ECoHEnemyState::Idle);
+}
+
+bool ACoHCombatEnemy::EnsureRagdollPhysics(USkeletalMesh* BodyMesh)
+{
+#if WITH_EDITOR
+ if (!BodyMesh) return false;
+ if (BodyMesh->GetPhysicsAsset() && BodyMesh->GetPhysicsAsset()->SkeletalBodySetups.Num()>0) return true;
+ const FString PackageName=FString(TEXT("/Game/CoH/Combat/Physics/PA_"))+BodyMesh->GetName();
+ UPackage* Package=CreatePackage(*PackageName);
+ const FName Name(*(FString(TEXT("PA_"))+BodyMesh->GetName()));
+ UPhysicsAsset* Physics=FindObject<UPhysicsAsset>(Package,*Name.ToString());
+ if (!Physics) Physics=NewObject<UPhysicsAsset>(Package,Name,RF_Public|RF_Standalone|RF_Transactional);
+ FPhysAssetCreateParams Params; Params.MinBoneSize=8.f;
+ FText Error;
+ if (!FPhysicsAssetUtils::CreateFromSkeletalMesh(Physics,BodyMesh,Params,Error,true,false)) { UE_LOG(LogTemp,Error,TEXT("Ragdoll generation failed: %s"),*Error.ToString()); return false; }
+ FAssetRegistryModule::AssetCreated(Physics);
+ Physics->MarkPackageDirty(); BodyMesh->MarkPackageDirty();
+ return Physics->SkeletalBodySetups.Num()>0;
+#else
+ return false;
+#endif
+}

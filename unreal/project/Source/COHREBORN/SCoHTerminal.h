@@ -28,18 +28,25 @@ public:
 	virtual void Tick(const FGeometry& Geometry, const double CurrentTime, const float DeltaTime) override;
 
 private:
-	enum class EPage : uint8 { Profile, Powers, Nemesis, Database };
+	enum class EPage : uint8 { Profile, Costume, Powers, Nemesis, Database };
 
 	TSharedRef<SWidget> MakeTopBar();
 	TSharedRef<SWidget> MakeRoster();
 	TSharedRef<SWidget> MakeCenter();
 	TSharedRef<SWidget> MakeFile();
+	TSharedRef<SWidget> MakeAnimTestBar();
 	TSharedRef<SWidget> MakeProfile();
+	TSharedRef<SWidget> MakeCostume();
 	TSharedRef<SWidget> MakePowers();
 
 	/** Lists that depend on the hero: rebuilt when the hero or roster changes. */
 	void Rebuild();
+	void NormalizeCostumeSubTab();
+	void RebuildCostume();
+	void EquipGearId(const FString& Id);
+	void AutoSaveActiveGearFitDefault(bool bForceSave = false);
 	void RebuildPowers();
+	void RebuildPowerAnims();
 	void RebuildNemesis();
 	void RebuildDatabase();
 
@@ -49,6 +56,16 @@ private:
 	/** Restyle the selected power on the pedestal hero, then play it. */
 	void SetEmitter(int32 Emitter);
 	void SetTint(const FLinearColor& Tint);
+	void SetPowerClip(const FSoftObjectPath& Clip);
+	void TogglePowerMirror();
+
+	struct FPowerAnimItem
+	{
+		FString NumberTag;
+		FString Category;
+		FString Label;
+		FString ObjectPath;
+	};
 
 	TWeakObjectPtr<UCoHFrontend> F;
 	FSimpleDelegate OnCall, OnNewHero;
@@ -56,11 +73,35 @@ private:
 	int32 BuiltRevision = -1;
 	TWeakObjectPtr<ACoHHeroCharacter> BuiltHero;
 	FName SelectedPower;
+	FString ActiveAnimCategory = TEXT("ALL");
 	bool bLooksChanged = false;
+	FString ActiveGearSlot = TEXT("head");
+	FString ActiveGearCategory = TEXT("ALL");
+	FString ActiveGearFinish = TEXT("ALL"); // ALL | PBR | TINT
+	FString GearImportStatus;
+	FString ActiveClassicSlot = TEXT("Chest");
+	int32 CostumeSubTab = 0; // 0=Body, 1=Face & Hair, 2=Suit Style / CoH Parts, 3=3D Gear
+	bool bCostumeChanged = false;
+	bool bAutoSaveGearFitDefaults = true;
 
 	TSharedPtr<SVerticalBox> RosterRows;
+	TSharedPtr<SVerticalBox> ClassicBodyBox;
+	TSharedPtr<SVerticalBox> ClassicPartsBox;
+	TSharedPtr<SVerticalBox> ClassicGeosBox;
+	TSharedPtr<SVerticalBox> ClassicPatternsBox;
+	TSharedPtr<SVerticalBox> CostumeFacePresetsBox;
+	TSharedPtr<SVerticalBox> FaceTabPresetsBox;
+	TSharedPtr<SVerticalBox> CustomBodiesBox;
+	TSharedPtr<SVerticalBox> CostumePieceRows;
 	TSharedPtr<SVerticalBox> PowerRows;
+	TSharedPtr<SVerticalBox> PowerAnimsBox;
 	TSharedPtr<SVerticalBox> NemesisBox;
 	TSharedPtr<SVerticalBox> DatabaseBox;
 	TMap<FName, TSharedPtr<FSlateBrush>> IconBrushes;
+	TArray<FString> CachedFacePresets;
+	TArray<FString> CachedCustomBodies;
+	TArray<FString> CachedGearIds;
+	TArray<FPowerAnimItem> CachedPowerAnims;
+	bool bCostumeCatalogLoaded = false;
+	bool bPowerAnimsLoaded = false;
 };

@@ -11,6 +11,7 @@
 
 class ULevel;
 class UInstancedStaticMeshComponent;
+class UInstancedSkinnedMeshComponent;
 
 /** What the graphics card reports (Windows, through DXGI). */
 struct FCoHGpuInfo
@@ -74,6 +75,7 @@ private:
 
 	/** cull distances as placed, so "as placed" can put them back */
 	TMap<TWeakObjectPtr<UInstancedStaticMeshComponent>, FIntPoint> OriginalCull;
+	TMap<TWeakObjectPtr<UInstancedSkinnedMeshComponent>, FIntPoint> OriginalSkinnedCull;
 
 	TArray<float> BenchFrameMs;
 	TArray<float> BenchGpuMs;

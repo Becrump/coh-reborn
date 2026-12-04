@@ -1,5 +1,8 @@
 #include "CoHCombat.h"
+#include "CoHNemesis.h"
+#include "CoHWorldGameplay.h"
 #include "CoHPowers.h"
+#include "Components/PointLightComponent.h"
 #include "CoHBodyAnim.h"
 #include "CoHActiveRagdoll.h"
 #include "CoHGameRules.h"
@@ -40,18 +43,25 @@
 #endif
 ACoHCombatEnemy::ACoHCombatEnemy()
 {
- PrimaryActorTick.bCanEverTick=true; PrimaryActorTick.TickInterval=.1f;
+ PrimaryActorTick.bCanEverTick=true; PrimaryActorTick.TickInterval=.05f;
  AIControllerClass=AAIController::StaticClass(); AutoPossessAI=EAutoPossessAI::PlacedInWorldOrSpawned;
  GetCapsuleComponent()->InitCapsuleSize(36.f,90.f);
  GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
  GetMesh()->SetCanEverAffectNavigation(false);
- // turning is smooth: the controller's focus (the target, or the path while
- // walking) turns the pawn every frame at RotationRate instead of snapping
- GetCharacterMovement()->bOrientRotationToMovement=false;
- GetCharacterMovement()->bUseControllerDesiredRotation=true;
- GetCharacterMovement()->RotationRate=FRotator(0,420,0);
+ // turn smoothly into movement while walking, and toward the target when attacking
+ GetCharacterMovement()->bOrientRotationToMovement=true;
+ GetCharacterMovement()->bUseControllerDesiredRotation=false;
+ GetCharacterMovement()->RotationRate=FRotator(0,540,0);
  bUseControllerRotationYaw=false;
- GetCharacterMovement()->MaxWalkSpeed=360;
+ GetCharacterMovement()->MaxWalkSpeed=360.f;
+ GetCharacterMovement()->MaxAcceleration=1400.f;
+ GetCharacterMovement()->BrakingDecelerationWalking=1200.f;
+ GetCharacterMovement()->GroundFriction=8.f;
+ GetCharacterMovement()->MaxStepHeight=55.f;
+ GetCharacterMovement()->SetWalkableFloorAngle(50.f);
+ GetCharacterMovement()->bUseRVOAvoidance=true;
+ GetCharacterMovement()->AvoidanceConsiderationRadius=110.f;
+ GetCharacterMovement()->AvoidanceWeight=0.5f;
  Tags.Add(TEXT("CoHCombatEnemy"));
  Powers=CreateDefaultSubobject<UCoHPowerComponent>(TEXT("Powers"));
  Ragdoll=CreateDefaultSubobject<UCoHActiveRagdoll>(TEXT("ActiveRagdoll"));
@@ -152,7 +162,31 @@ void ACoHCombatEnemy::OnHurt(AActor* Causer,float Damage)
   if(bNew) Shout(P);
   if(!Target) Target=P;
  }
+ // Archvillain / Rival Phase 2 Enrage at 50% HP & Interruptible Escape at <=24% HP (ONLY if already flagged as Rival!)
+ if(HasAuthority() && !bPet && Powers && !IsDead() && Powers->MaxHealth>1.f)
+ {
+  const float HpPct=Powers->Health/Powers->MaxHealth;
+  APawn* HeroAttacker=Cast<APawn>(CreditFor(Causer));
+  if((bIsRival || bIsArchVillain) && !bPhase2Triggered && HpPct<=0.50f)
+  {
+   bPhase2Triggered=true;
+   Powers->Heal(Powers->MaxHealth*0.10f);
+   Powers->AddTimedBuff(TEXT("kSmashing_Dmg"),TEXT("kRes"),0.15f,30.f,FName(TEXT("Nemesis.Phase2")));
+   Powers->AddTimedBuff(TEXT("kEnergy_Dmg"),TEXT("kRes"),0.15f,30.f,FName(TEXT("Nemesis.Phase2")));
+   Powers->AddTimedBuff(TEXT("kFire_Dmg"),TEXT("kRes"),0.15f,30.f,FName(TEXT("Nemesis.Phase2")));
+   Powers->MulticastText(TEXT("PHASE 2 ENRAGED!"),FLinearColor(1.f,0.35f,0.12f));
+   SayLine(TEXT("=Enough games! Reinforcements — crush them!"),HeroAttacker);
+   if(ACoHNemesisDirector* Dir=ACoHNemesisDirector::Get(GetWorld()))
+    Dir->SpawnPhase2Reinforcements(this,HeroAttacker?HeroAttacker:Target.Get(),bInShowdown?3:2);
+  }
+  // CRITICAL RULE: ONLY already-flagged Rivals/Nemeses attempt escape routines (never normal street enemies!)
+  if(bIsRival && !bEscaping && !bEscapeAttemptedThisFight && !bInShowdown && RivalStage<5 && HpPct<=0.24f)
+  {
+   TryStartEscape(HeroAttacker?HeroAttacker:Target.Get());
+  }
+ }
  if(bRagdoll || IsDead()) return;
+ if(bEscaping) return; // Don't flinch-lock out of escape; players must Hold/Stun/Knockback or defeat them!
  GetWorldTimerManager().ClearTimer(AttackTimer);GetWorldTimerManager().ClearTimer(ReactionTimer);
  if(auto* AI=Cast<AAIController>(GetController()))AI->StopMovement();
  // every hit flinches: SetState skips an unchanged state, so a second hit
@@ -174,6 +208,18 @@ void ACoHCombatEnemy::OnDefeated(AActor* Causer)
   return;
  }
  if(!bPet) UCoHHeroProgress::RewardDefeat(Powers,Rank.IsEmpty()?TEXT("Minion"):Rank,Faction);
+ if(HasAuthority() && !bPet && bIsRival && !RivalId.IsEmpty())
+ {
+  if(EscapeVfxActor.IsValid()){ EscapeVfxActor->Destroy(); EscapeVfxActor.Reset(); }
+  bEscaping=false;
+  APawn* CreditHero=Cast<APawn>(CreditFor(Causer));
+  if(!CreditHero && Target) CreditHero=Target;
+  if(UCoHNemesisSubsystem* Sub=UCoHNemesisSubsystem::Get(this))
+  {
+   FCoHRivalRecord OutRec;
+   Sub->RecordRivalDefeated(CreditHero,RivalId,bInShowdown,OutRec);
+  }
+ }
  GetWorldTimerManager().ClearTimer(AttackTimer);GetWorldTimerManager().ClearTimer(ReactionTimer);
  if(auto* AI=Cast<AAIController>(GetController()))AI->StopMovement();
  SetState(ECoHEnemyState::Dead);GetCharacterMovement()->DisableMovement();GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);SetLifeSpan(10.f);
@@ -182,6 +228,8 @@ void ACoHCombatEnemy::OnDefeated(AActor* Causer)
 }
 void ACoHCombatEnemy::OnMezzed(float Seconds)
 {
+ if(HasAuthority() && bEscaping)
+  InterruptEscape(TEXT("ESCAPE INTERRUPTED!"));
  GetWorldTimerManager().ClearTimer(AttackTimer);
  if(auto* AI=Cast<AAIController>(GetController()))AI->StopMovement();
  GetCharacterMovement()->StopMovementImmediately();
@@ -197,7 +245,17 @@ void ACoHCombatEnemy::PlayClip(UAnimSequence* Clip,bool bLoop,float Rate)
 {
  if(!Clip) return;
  if(UCoHBodyAnim* BA=BodyAnim()){ BA->SetBase(Clip,bLoop,Rate); return; }
- GetMesh()->PlayAnimation(Clip,bLoop);
+ if(GetMesh()->GetAnimationMode()!=EAnimationMode::AnimationSingleNode)
+ {
+  GetMesh()->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+  LastSingleClip.Reset();
+ }
+ if(LastSingleClip.Get()!=Clip || bLastSingleLoop!=bLoop)
+ {
+  LastSingleClip=Clip;
+  bLastSingleLoop=bLoop;
+  GetMesh()->PlayAnimation(Clip,bLoop);
+ }
  GetMesh()->SetPlayRate(Rate);
 }
 bool ACoHCombatEnemy::InitializeFromKit(const FString& VillainName,int32 InLevel)
@@ -207,14 +265,11 @@ bool ACoHCombatEnemy::InitializeFromKit(const FString& VillainName,int32 InLevel
  if(!K) return false;
  // the villain's own model (the first costume exported), clips named after moves
  USkeletalMesh* Body=nullptr; FString Model;
- IAssetRegistry& AR=FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
  TArray<FString> Order=K->Models;
  for(int32 i=Order.Num()-1;i>0;--i) Order.Swap(i,FMath::RandRange(0,i));      // a random costume of the villain
  for(const FString& M:Order)
  {
-  TArray<FAssetData> Found; AR.GetAssetsByPath(FName(*(R->EnemyRoot/M)),Found,true);
-  for(const FAssetData& D:Found) if(D.IsInstanceOf(USkeletalMesh::StaticClass())){ Body=Cast<USkeletalMesh>(D.GetAsset()); break; }
-  if(Body){ Model=M; break; }
+  if(USkeletalMesh* FoundMesh=R->FindSkeletalMeshIn(R->EnemyRoot/M)){ Body=FoundMesh; Model=M; break; }
  }
  if(!Body) return false;
  Home=GetActorLocation();
@@ -286,16 +341,42 @@ void ACoHCombatEnemy::InitializeFromPreview(AActor* Preview,const TMap<FString,F
 bool ACoHCombatEnemy::CanSee(APawn* Pawn) const
 {
  if(!Pawn) return false;
+ if(const UCoHPowerComponent* PC=UCoHPowerComponent::Of(Pawn))
+  if(PC->bUntouchable) return false;
  FHitResult Hit;FCollisionQueryParams Params(SCENE_QUERY_STAT(CoHEnemySight),true,this);   // complex: the tiles' simple boxes fill the air
  const FVector Eye=GetActorLocation()+FVector(0,0,55);
  return !GetWorld()->LineTraceSingleByChannel(Hit,Eye,Pawn->GetActorLocation(),ECC_Visibility,Params) || Hit.GetActor()==Pawn;
+}
+void ACoHCombatEnemy::DropInvisibleTarget(APawn* Who)
+{
+ if(!Who) return;
+ Threat.Remove(Who);
+ LastEvent.Remove(Who);
+ if(TauntedBy.Get()==Who) TauntedBy.Reset();
+ if(Target==Who) Target=nullptr;
+}
+void ACoHCombatEnemy::FaceTarget(AActor* Who)
+{
+ AAIController* AI=Cast<AAIController>(GetController());
+ if(AI && Who) AI->SetFocus(Who);
+ else if(AI) AI->ClearFocus(EAIFocusPriority::Gameplay);
+ UCharacterMovementComponent* CMC=GetCharacterMovement();
+ CMC->bOrientRotationToMovement=false;
+ CMC->bUseControllerDesiredRotation=true;
+}
+void ACoHCombatEnemy::FaceMovement()
+{
+ if(AAIController* AI=Cast<AAIController>(GetController())) AI->ClearFocus(EAIFocusPriority::Gameplay);
+ UCharacterMovementComponent* CMC=GetCharacterMovement();
+ CMC->bOrientRotationToMovement=true;
+ CMC->bUseControllerDesiredRotation=false;
 }
 void ACoHCombatEnemy::SetState(ECoHEnemyState Next)
 {
  if(State==Next) return;
  State=Next;
- // a chase at the original base run speed (about 21 ft/s); strolls set their own
- if(Next==ECoHEnemyState::Chase) GetCharacterMovement()->MaxWalkSpeed=640.f;
+ if(Next==ECoHEnemyState::Chase) GetCharacterMovement()->MaxWalkSpeed=460.f;
+ else if(Next==ECoHEnemyState::ReturnHome) GetCharacterMovement()->MaxWalkSpeed=360.f;
  PlayStateClip(Next);
 }
 void ACoHCombatEnemy::PlayStateClip(ECoHEnemyState Next)
@@ -314,12 +395,17 @@ void ACoHCombatEnemy::Tick(float Delta)
 {
  Super::Tick(Delta);
  UpdateBodyFx();
- if((State==ECoHEnemyState::Chase || State==ECoHEnemyState::ReturnHome) && !bRagdoll && RunClip)
-  { const float Rate=FMath::Clamp(GetVelocity().Size2D()/380.f,0.35f,1.4f); if(UCoHBodyAnim* BA=BodyAnim()) BA->SetBase(RunClip,true,Rate); else GetMesh()->SetPlayRate(Rate); }
+ if((State==ECoHEnemyState::Chase || State==ECoHEnemyState::ReturnHome) && !bRagdoll)
+ {
+  const float Speed2D=GetVelocity().Size2D();
+  if(Speed2D>=25.f && RunClip) PlayClip(RunClip,true,FMath::Clamp(Speed2D/380.f,0.45f,1.45f));
+  else if(IdleClip) PlayClip(IdleClip,true,1.f);
+ }
  if(bRagdoll || State==ECoHEnemyState::Dead || State==ECoHEnemyState::Hit || State==ECoHEnemyState::Attack) return;
  auto* AI=Cast<AAIController>(GetController()); if(!AI) return;
  if(Powers && Powers->IsMezzed()){AI->StopMovement();return;}
  if(bPet){ PetThink(Delta,AI); return; }
+ if(HasAuthority() && bEscaping){ if(TickEscape(Delta,AI)) return; }
  if(!bSaidIdle && !ChatIdle.IsEmpty() && !Target && HasAuthority() && GetWorld()->GetTimeSeconds()>=NextChatCheck)
  {
   // the idle line, once, when a hero first comes near (the original's Dialog_InActive)
@@ -330,21 +416,22 @@ void ACoHCombatEnemy::Tick(float Delta)
  }
  if(Think(Delta,AI)) return;
  // the nearest player (any of the group) is who we care about
+ const double Now=GetWorld()->GetTimeSeconds();
  APawn* Player=nullptr; float Best=TNumericLimits<float>::Max();
  for(FConstPlayerControllerIterator It=GetWorld()->GetPlayerControllerIterator();It;++It)
  {
   APawn* P=It->Get()?It->Get()->GetPawn():nullptr; const UCoHPowerComponent* C=UCoHPowerComponent::Of(P);
-  if(!P || (C && C->IsDefeated())) continue;
+  if(!P || (C && (C->IsDefeated() || C->bUntouchable))) continue;
   const float D=FVector::DistSquared(P->GetActorLocation(),GetActorLocation()); if(D<Best){Best=D;Player=P;}
  }
- if(Target && (!IsValid(Target) || (UCoHPowerComponent::Of(Target) && UCoHPowerComponent::Of(Target)->IsDefeated()))) Target=nullptr;
+ if(Target && (!IsValid(Target) || (UCoHPowerComponent::Of(Target) && (UCoHPowerComponent::Of(Target)->IsDefeated() || UCoHPowerComponent::Of(Target)->bUntouchable)))) Target=nullptr;
  if(!IsValid(Player)) return;
  if(FVector::DistSquared(GetActorLocation(),Home)>FMath::Square(LeashRange) || (Target && FVector::DistSquared(Player->GetActorLocation(),Home)>FMath::Square(LeashRange*1.2f)))
  {Target=nullptr;SetState(ECoHEnemyState::ReturnHome);}
  if(State==ECoHEnemyState::ReturnHome)
  {
-  if(FVector::DistSquared(GetActorLocation(),Home)<FMath::Square(110.f)){AI->StopMovement();SetState(ECoHEnemyState::Idle);}
-  else if(GetWorld()->GetTimeSeconds()>NextPathTime){AI->MoveToLocation(Home,50);NextPathTime=GetWorld()->GetTimeSeconds()+.5;}
+  if(FVector::DistSquared(GetActorLocation(),Home)<FMath::Square(110.f)){AI->StopMovement();FaceMovement();SetState(ECoHEnemyState::Idle);}
+  else MoveToward(AI,Home,nullptr,50.f,Now);
   return;
  }
  if(!Target && FVector::DistSquared(Player->GetActorLocation(),GetActorLocation())<FMath::Square(AggroRange) && CanSee(Player)) Target=Player;
@@ -353,7 +440,7 @@ void ACoHCombatEnemy::Tick(float Delta)
  {
   // idle: drift back to (a possibly moved) home, so groups wander together
   if(FVector::DistSquared2D(GetActorLocation(),Home)>FMath::Square(300.f)){SetState(ECoHEnemyState::ReturnHome);return;}
-  SetState(ECoHEnemyState::Idle);return;
+  FaceMovement();SetState(ECoHEnemyState::Idle);return;
  }
  const float Distance=FVector::Dist(GetActorLocation(),Target->GetActorLocation());
  if(Attacks.Num())
@@ -364,15 +451,15 @@ void ACoHCombatEnemy::Tick(float Delta)
   if(bInReach)
   {
    AI->StopMovement();GetCharacterMovement()->StopMovementImmediately();
-   AI->SetFocus(Target);
-   if(!Use.IsNone() && GetWorld()->GetTimeSeconds()>=NextAttackTime)
+   FaceTarget(Target);
+   if(!Use.IsNone() && Now>=NextAttackTime)
    {
     const UCoHPowerDatabase* DB=UCoHPowerDatabase::Get(this);
     const FCoHPowerDef* P=DB?DB->FindPower(Use):nullptr;
     const float Cast=P?FMath::Max(.5f,P->Activate):1.f;
     SetState(ECoHEnemyState::Attack);
     Powers->ServerActivate(Use,Target,Target->GetActorLocation());
-    NextAttackTime=GetWorld()->GetTimeSeconds()+Cast+0.4f;
+    NextAttackTime=Now+Cast+0.4f;
     GetWorldTimerManager().SetTimer(ReactionTimer,this,&ACoHCombatEnemy::FinishReaction,Cast,false);
    }
    else SetState(ECoHEnemyState::Idle);
@@ -380,17 +467,17 @@ void ACoHCombatEnemy::Tick(float Delta)
   else
   {
    SetState(ECoHEnemyState::Chase);
-   if(GetWorld()->GetTimeSeconds()>=NextPathTime){AI->MoveToActor(Target,FMath::Max(80.f,(Reach>0?Reach:AttackRange)*.7f));NextPathTime=GetWorld()->GetTimeSeconds()+.4;}
+   MoveToward(AI,Target->GetActorLocation(),Target,FMath::Max(80.f,(Reach>0?Reach:AttackRange)*.7f),Now);
   }
   return;
  }
  if(Distance<=AttackRange && CanSee(Target))
  {
   AI->StopMovement();GetCharacterMovement()->StopMovementImmediately();
-  AI->SetFocus(Target);
-  if(GetWorld()->GetTimeSeconds()>=NextAttackTime)
+  FaceTarget(Target);
+  if(Now>=NextAttackTime)
   {
-   SetState(ECoHEnemyState::Attack);NextAttackTime=GetWorld()->GetTimeSeconds()+AttackCooldown;
+   SetState(ECoHEnemyState::Attack);NextAttackTime=Now+AttackCooldown;
    const float Duration=AttackClip ? FMath::Max(.35f,AttackClip->GetPlayLength()) : .8f;
    GetWorldTimerManager().SetTimer(AttackTimer,this,&ACoHCombatEnemy::LandAttack,Duration*.4f,false);
    GetWorldTimerManager().SetTimer(ReactionTimer,this,&ACoHCombatEnemy::FinishReaction,Duration,false);
@@ -400,7 +487,7 @@ void ACoHCombatEnemy::Tick(float Delta)
  else
  {
   SetState(ECoHEnemyState::Chase);
-  if(GetWorld()->GetTimeSeconds()>=NextPathTime){AI->MoveToActor(Target,AttackRange*.7f);NextPathTime=GetWorld()->GetTimeSeconds()+.4;}
+  MoveToward(AI,Target->GetActorLocation(),Target,AttackRange*.7f,Now);
  }
 }
 void ACoHCombatEnemy::LandAttack()
@@ -429,19 +516,31 @@ void ACoHCombatDirector::BeginPlay()
 }
 void ACoHCombatDirector::Tick(float Delta)
 {
- Super::Tick(Delta);APawn* Player=UGameplayStatics::GetPlayerPawn(this,0);if(!Player)return;
+ Super::Tick(Delta);
+ if(!HasAuthority())return;
+ TArray<FVector> PlayerLocs;
+ for(FConstPlayerControllerIterator It=GetWorld()->GetPlayerControllerIterator();It;++It)
+  if(const APlayerController* PC=It->Get())
+   if(const APawn* P=PC->GetPawn())PlayerLocs.Add(P->GetActorLocation());
+ if(PlayerLocs.IsEmpty())return;
+ auto NearestPlayerDistSq=[&PlayerLocs](const FVector& Pos)
+ {
+  float BestSq=FLT_MAX;
+  for(const FVector& L:PlayerLocs)BestSq=FMath::Min(BestSq,FVector::DistSquared(Pos,L));
+  return BestSq;
+ };
  for(auto It=Active.CreateIterator();It;++It)
  {
   AActor* Preview=It.Key().Get();ACoHCombatEnemy* Enemy=It.Value().Get();
   if(Enemy && Enemy->IsDead())Defeated.Add(It.Key());
-  if(!Enemy || FVector::DistSquared(Enemy->GetActorLocation(),Player->GetActorLocation())>FMath::Square(ActivationRadius+1200))
+  if(!Enemy || NearestPlayerDistSq(Enemy->GetActorLocation())>FMath::Square(ActivationRadius+1200))
   {if(Enemy)Enemy->Destroy();if(Preview && !Defeated.Contains(It.Key()))Preview->SetActorHiddenInGame(false);It.RemoveCurrent();}
  }
  struct FCandidate{AActor* Actor;float Distance;};TArray<FCandidate> Candidates;
  for(TActorIterator<AActor> It(GetWorld());It;++It)
  {
   AActor* A=*It;if(!A->ActorHasTag(TEXT("CoHCombatCandidate")) || A->IsHidden() || Active.Contains(A) || Defeated.Contains(A))continue;
-  const float D=FVector::DistSquared(A->GetActorLocation(),Player->GetActorLocation());if(D<FMath::Square(ActivationRadius))Candidates.Add({A,D});
+  const float D=NearestPlayerDistSq(A->GetActorLocation());if(D<FMath::Square(ActivationRadius))Candidates.Add({A,D});
  }
  Candidates.Sort([](const FCandidate& A,const FCandidate& B){return A.Distance<B.Distance;});
  auto* Nav=FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
@@ -478,6 +577,22 @@ void ACoHCombatEnemy::BeginPlay()
 
 void ACoHCombatEnemy::LaunchRagdoll(FVector LaunchVelocity)
 {
+ // Archvillains, Elite Bosses & Rivals resist full ragdoll flings while alive (stagger instead, and interrupt escape!)
+ const bool bHeavyBoss=!IsDead() && (bIsArchVillain || bIsRival
+  || Rank.Contains(TEXT("Arch"),ESearchCase::IgnoreCase)
+  || Rank.Contains(TEXT("Elite"),ESearchCase::IgnoreCase)
+  || Rank.Contains(TEXT("Giant"),ESearchCase::IgnoreCase));
+ if(bHeavyBoss)
+ {
+  if(HasAuthority())
+  {
+   if(bEscaping) InterruptEscape(TEXT("KNOCKED OUT OF ESCAPE!"));
+   FVector Shove=LaunchVelocity.GetSafeNormal2D()*180.f+FVector(0,0,75.f);
+   LaunchCharacter(Shove,true,false);
+   if(Powers) Powers->MulticastText(TEXT("STAGGERED (KB RESIST)"),FLinearColor(1.f,0.78f,0.28f));
+  }
+  return;
+ }
  // the host decides; every PC (the host too) throws the body
  if(HasAuthority()) MulticastRagdoll(LaunchVelocity,IsDead());
 }
@@ -671,7 +786,7 @@ void ACoHCombatEnemy::Shout(APawn* Who)
 APawn* ACoHCombatEnemy::ChooseTarget()
 {
  const double Now=GetWorld()->GetTimeSeconds();
- auto Valid=[](APawn* P){ const UCoHPowerComponent* C=UCoHPowerComponent::Of(P); return IsValid(P) && (!C || !C->IsDefeated()); };
+ auto Valid=[](APawn* P){ const UCoHPowerComponent* C=UCoHPowerComponent::Of(P); return IsValid(P) && (!C || (!C->IsDefeated() && !C->bUntouchable)); };
  if(TauntedBy.IsValid() && Now<TauntUntil && Valid(TauntedBy.Get())) return TauntedBy.Get();
  // highest threat (damage done to me, decaying), ties to the nearest
  APawn* Best=nullptr; float BestT=-1;
@@ -718,7 +833,7 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
  for(FConstPlayerControllerIterator It=GetWorld()->GetPlayerControllerIterator();It;++It)
  {
   APawn* P=It->Get()?It->Get()->GetPawn():nullptr; const UCoHPowerComponent* C=UCoHPowerComponent::Of(P);
-  if(!P || (C && C->IsDefeated()) || bReturning) continue;
+  if(!P || (C && (C->IsDefeated() || C->bUntouchable)) || bReturning) continue;
   const FVector To=P->GetActorLocation()-GetActorLocation();
   if(To.Size()>AggroRange) continue;
   const float Ang=FMath::RadiansToDegrees(FMath::Acos(FVector::DotProduct(To.GetSafeNormal2D(),GetActorForwardVector())));
@@ -753,8 +868,7 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
   Idle(AI,Now);
   return true;
  }
- GetCharacterMovement()->MaxWalkSpeed=360.f;
- if(HarassRole!=0 || bHarassPosed){ HarassRole=0; bHarassPosed=false; GetMesh()->SetPlayRate(1.f); }
+ if(HarassRole!=0 || bHarassPosed){ HarassRole=0; bHarassPosed=false; if(GetMesh()->GetAnimationMode()==EAnimationMode::AnimationSingleNode) GetMesh()->SetPlayRate(1.f); }
  if(Target!=Was && !Was) Shout(Target);
  const float Distance=FVector::Dist(GetActorLocation(),Target->GetActorLocation());
  // leashed too far from home: give up and go back
@@ -765,7 +879,7 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
   Threat.Reset(); LastEvent.Reset(); Target=nullptr; Thought=TEXT("going home");
   bReturning=true; ProtectUntil=Now+Cfg.ProtectSpawnTime;
   UE_LOG(LogTemp,Log,TEXT("CoH AI %s leashed: %.0f m from home"),*GetName(),FVector::Dist(GetActorLocation(),Home)/100.f);
-  SetState(ECoHEnemyState::ReturnHome); GoTo(Home,50); NextPathTime=Now+.5;
+  SetState(ECoHEnemyState::ReturnHome); MoveToward(AI,Home,nullptr,50.f,Now);
   return true;
  }
  // hurt: call every villain within 500 ft for help (once per fight)
@@ -784,13 +898,10 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
  if(Now<FleeUntil)
  {
   Thought=TEXT("fleeing");
-  AI->ClearFocus(EAIFocusPriority::Gameplay);
+  FaceMovement();
   SetState(ECoHEnemyState::Chase);
-  if(Now>NextPathTime)
-  {
-   const FVector Away=(GetActorLocation()-Target->GetActorLocation()).GetSafeNormal2D();
-   AI->MoveToLocation(GetActorLocation()+Away*1200.f,100); NextPathTime=Now+1.0;
-  }
+  const FVector Away=(GetActorLocation()-Target->GetActorLocation()).GetSafeNormal2D();
+  MoveToward(AI,GetActorLocation()+Away*1200.f,nullptr,100.f,Now);
   return true;
  }
  // support powers: buffs and toggles once the fight starts, a self heal when low
@@ -827,17 +938,24 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
  const bool bRangedStyle=Cfg.bPreferRanged || Rank==TEXT("Lieutenant") || (!Cfg.bPreferMelee && MaxReach>800.f && Distance>MinReach);
  const float Standoff=FMath::Max(Cfg.Standoff*30.48f,500.f);
  FVector Aim=Target->GetActorLocation()-GetActorLocation();Aim.Z=0;
+ if(Now<BackoffUntil && bRangedStyle && !Cfg.bDoNotMove)
+ {
+  Thought=TEXT("backing off"); SetState(ECoHEnemyState::Chase);
+  MoveToward(AI,GetActorLocation()-Aim.GetSafeNormal()*Standoff,nullptr,80.f,Now);
+  return true;
+ }
  if(!Use.IsNone() && CanSee(Target))
  {
-  // ranged villains keep their distance: step back when crowded, but shoot first
-  if(bRangedStyle && Distance<Standoff*0.6f && MaxReach>Standoff && !Cfg.bDoNotMove && FMath::FRand()<0.5f)
+  // ranged villains keep their distance cleanly on a cooldown instead of flickering every tick
+  if(bRangedStyle && Distance<Standoff*0.55f && MaxReach>Standoff && !Cfg.bDoNotMove && Now>=NextBackoffAllowed)
   {
+   BackoffUntil=Now+1.0; NextBackoffAllowed=Now+4.5;
    Thought=TEXT("backing off"); SetState(ECoHEnemyState::Chase);
-   if(Now>NextPathTime){AI->MoveToLocation(GetActorLocation()-Aim.GetSafeNormal()*Standoff,80);NextPathTime=Now+0.8;}
+   MoveToward(AI,GetActorLocation()-Aim.GetSafeNormal()*Standoff,nullptr,80.f,Now);
    return true;
   }
   AI->StopMovement();GetCharacterMovement()->StopMovementImmediately();
-  AI->SetFocus(Target);
+  FaceTarget(Target);
   if(Now>=NextAttackTime)
   {
    const FCoHPowerDef* P=DB->FindPower(Use);
@@ -856,30 +974,96 @@ bool ACoHCombatEnemy::Think(float Delta,AAIController* AI)
  // ranged villains in reach of their longest power wait for it instead of walking in
  if(bRangedStyle && Distance<=MaxReach && CanSee(Target))
  {
-  AI->StopMovement(); AI->SetFocus(Target);
+  AI->StopMovement(); FaceTarget(Target);
   Thought=TEXT("holding range, recharging"); SetState(ECoHEnemyState::Idle); return true;
  }
  // close in: ranged villains stop at their standoff, melee ones get close
  if(Cfg.bDoNotMove){ SetState(ECoHEnemyState::Idle); Thought=TEXT("holding position"); return true; }
  Thought=FString::Printf(TEXT("closing in (%.0f m, nav %s)"),Distance/100.f,AI->GetPathFollowingComponent() && AI->GetPathFollowingComponent()->GetStatus()==EPathFollowingStatus::Moving?TEXT("moving"):TEXT("no path")); SetState(ECoHEnemyState::Chase);
  const float Want=bRangedStyle?FMath::Min(MaxReach*0.8f,FMath::Max(Standoff,MinReach*0.8f)):FMath::Max(80.f,MinReach*0.7f);
- if(Now>=NextPathTime){GoToActor(Target,Want);NextPathTime=Now+.4;}
+ MoveToward(AI,Target->GetActorLocation(),Target,Want,Now);
  return true;
 }
 
 // ------------------------------------------------------------------ spawner
 
+void ACoHCombatEnemy::MoveToward(AAIController* AI,const FVector& Goal,AActor* GoalActor,float Acceptance,double Now)
+{
+ if(!AI) return;
+ FaceMovement();
+ if(Now<SideStepUntil) return;
+ if(ProgressCheckTime<=0.0){ ProgressCheckPos=GetActorLocation(); ProgressCheckTime=Now; }
+ UPathFollowingComponent* PFC=AI->GetPathFollowingComponent();
+ const bool bMoving=PFC && PFC->GetStatus()==EPathFollowingStatus::Moving;
+ // Stuck recovery: if we intended to move for 0.65 s and barely shifted, sidestep around clutter/curbs
+ if(Now-ProgressCheckTime>=0.65)
+ {
+  const float Moved=FVector::Dist2D(GetActorLocation(),ProgressCheckPos);
+  ProgressCheckPos=GetActorLocation();
+  ProgressCheckTime=Now;
+  if(Moved<30.f && FVector::Dist2D(GetActorLocation(),Goal)>Acceptance+60.f)
+  {
+   const FVector Dir=(Goal-GetActorLocation()).GetSafeNormal2D();
+   const float Sign=(FMath::RandBool()?1.f:-1.f);
+   const FVector Side1=FRotator(0.f,65.f*Sign,0.f).RotateVector(Dir);
+   const FVector Side2=FRotator(0.f,-65.f*Sign,0.f).RotateVector(Dir);
+   const FVector Eye=GetActorLocation()+FVector(0,0,40.f);
+   FHitResult H1; FCollisionQueryParams Q(SCENE_QUERY_STAT(CoHAISideStep),false,this);
+   const bool bBlocked1=GetWorld()->LineTraceSingleByChannel(H1,Eye,Eye+Side1*260.f,ECC_Visibility,Q);
+   const FVector ChosenSide=(!bBlocked1)?Side1:Side2;
+   SideStepGoal=GetActorLocation()+ChosenSide*260.f;
+   SideStepUntil=Now+0.65;
+   if(CanJump() && bBlocked1) Jump();
+   AI->MoveToLocation(SideStepGoal,25.f,true,false,false);
+   LastMoveGoal=SideStepGoal; LastMoveActor=nullptr; bMoveUsedStraightLine=true; NextPathTime=Now+0.7;
+   return;
+  }
+ }
+ const bool bActorChanged=GoalActor!=LastMoveActor.Get();
+ const bool bGoalShifted=FVector::DistSquared2D(Goal,LastMoveGoal)>FMath::Square(160.f);
+ const bool bRetryNav=bMoveUsedStraightLine && Now>=NextPathTime;
+ if(bMoving && !bActorChanged && !bGoalShifted && !bRetryNav) return;
+
+ if(!FindComponentByClass<UNavigationInvokerComponent>())
+ {
+  auto* Inv=NewObject<UNavigationInvokerComponent>(this); Inv->SetGenerationRadii(2500.f,3500.f); Inv->RegisterComponent();
+ }
+ EPathFollowingRequestResult::Type Res=EPathFollowingRequestResult::Failed;
+ if(GoalActor) Res=AI->MoveToActor(GoalActor,Acceptance);
+ else Res=AI->MoveToLocation(Goal,Acceptance);
+
+ if(Res==EPathFollowingRequestResult::Failed)
+ {
+  if(auto* Nav=FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()))
+  {
+   FNavLocation Projected;
+   if(Nav->ProjectPointToNavigation(Goal,Projected,FVector(300.f,300.f,400.f)))
+    Res=AI->MoveToLocation(Projected.Location,Acceptance);
+  }
+ }
+ if(Res==EPathFollowingRequestResult::Failed)
+ {
+  AI->MoveToLocation(Goal,Acceptance,true,false,false);
+  bMoveUsedStraightLine=true;
+  NextPathTime=Now+1.0;
+ }
+ else
+ {
+  bMoveUsedStraightLine=false;
+  NextPathTime=Now+0.4;
+ }
+ LastMoveGoal=Goal;
+ LastMoveActor=GoalActor;
+}
 void ACoHCombatEnemy::GoTo(const FVector& Where,float Acceptance)
 {
- auto* AI=Cast<AAIController>(GetController()); if(!AI) return;
- if(AI->MoveToLocation(Where,Acceptance)==EPathFollowingRequestResult::Failed)
-  AI->MoveToLocation(Where,Acceptance,true,false,false); // straight line: no path, no projection onto the nav mesh
+ auto* AI=Cast<AAIController>(GetController()); if(!AI || !GetWorld()) return;
+ MoveToward(AI,Where,nullptr,Acceptance,GetWorld()->GetTimeSeconds());
 }
 void ACoHCombatEnemy::GoToActor(AActor* Who,float Acceptance)
 {
- auto* AI=Cast<AAIController>(GetController()); if(!AI || !Who) return;
- if(AI->MoveToActor(Who,Acceptance)==EPathFollowingRequestResult::Failed)
-  AI->MoveToLocation(Who->GetActorLocation(),Acceptance,true,false,false);
+ auto* AI=Cast<AAIController>(GetController()); if(!AI || !Who || !GetWorld()) return;
+ MoveToward(AI,Who->GetActorLocation(),Who,Acceptance,GetWorld()->GetTimeSeconds());
 }
 void ACoHCombatEnemy::CallForHelp(APawn* Who,float RadiusFeet)
 {
@@ -984,7 +1168,7 @@ bool ACoHCombatEnemy::Harass(AAIController* AI,double Now)
   // the brain keeps looking around while posing.
   bHarassPosed=true; State=ECoHEnemyState::Idle;
   if(BodyAnim()) PlayClip(AttackClip,true,HarassRole==1?0.f:0.35f);
-  else
+  else if(GetMesh()->GetAnimationMode()==EAnimationMode::AnimationSingleNode)
   {
    GetMesh()->PlayAnimation(AttackClip,HarassRole==2);
    if(HarassRole==1){ GetMesh()->SetPosition(AttackClip->GetPlayLength()*0.4f); GetMesh()->SetPlayRate(0.f); }
@@ -1034,7 +1218,7 @@ void ACoHEnemySpawner::TickHarassment(double Now)
    if(bDone)
    {
     Life->ReleaseCivilian(G.Victim,G.Id,G.Center,Hero);
-    for(auto& E:G.Members) if(E.IsValid()){ if(E->bHarassPosed && !E->Target){ E->GetMesh()->SetPlayRate(1.f); E->State=ECoHEnemyState::Hit; E->SetState(ECoHEnemyState::Idle); } E->HarassRole=0; E->bHarassPosed=false; }
+    for(auto& E:G.Members) if(E.IsValid()){ if(E->bHarassPosed && !E->Target){ if(E->GetMesh()->GetAnimationMode()==EAnimationMode::AnimationSingleNode) E->GetMesh()->SetPlayRate(1.f); E->State=ECoHEnemyState::Hit; E->SetState(ECoHEnemyState::Idle); } E->HarassRole=0; E->bHarassPosed=false; }
     G.bHolding=false; G.Victim=INDEX_NONE; G.NextHarass=Now+FMath::FRandRange(40.f,90.f);
     continue;
    }
@@ -1088,20 +1272,20 @@ void ACoHEnemySpawner::BeginPlay()
 static float GOpenGroundRefZ=TNumericLimits<float>::Max();
 static bool OpenGround(UWorld* W,FVector XY,FVector& Out)
 {
- // a spot on the landscape or a street, not a roof or inside a building
+ // a spot on the landscape or a CoH street tile, not a roof or inside a building
  FHitResult Hit;FCollisionQueryParams Q(SCENE_QUERY_STAT(CoHSpawnGround),false);
  for(const FVector& Z:ACoHEnemySpawner::NoSpawn) if(FVector::Dist2D(XY,FVector(Z.X,Z.Y,0))<Z.Z) return false;
- if(GOpenGroundRefZ<TNumericLimits<float>::Max())
+ const float RefZ = (GOpenGroundRefZ < TNumericLimits<float>::Max()) ? GOpenGroundRefZ : XY.Z;
+ if(W->LineTraceSingleByChannel(Hit,FVector(XY.X,XY.Y,RefZ+400.f),FVector(XY.X,XY.Y,RefZ-1400.f),ECC_Visibility,Q))
  {
-  // maps built from the original tiles have no landscape: the ground near
-  // the player's street level (a short trace, so roofs above are skipped)
-  if(!W->LineTraceSingleByChannel(Hit,FVector(XY.X,XY.Y,GOpenGroundRefZ+400.f),FVector(XY.X,XY.Y,GOpenGroundRefZ-1200.f),ECC_Visibility,Q)) return false;
-  if(Hit.bStartPenetrating || Hit.ImpactNormal.Z<0.85f || Cast<APawn>(Hit.GetActor())) return false;
-  Out=Hit.ImpactPoint;return true;
+  if(!Hit.bStartPenetrating && Hit.ImpactNormal.Z>=0.85f && !Cast<APawn>(Hit.GetActor()) && Hit.ImpactPoint.Z>=-500.f)
+  {
+   Out=Hit.ImpactPoint;return true;
+  }
  }
  if(!W->LineTraceSingleByChannel(Hit,FVector(XY.X,XY.Y,30000.f),FVector(XY.X,XY.Y,-5000.f),ECC_Visibility,Q)) return false;
  const AActor* A=Hit.GetActor();
- if(!A || !A->GetClass()->GetName().Contains(TEXT("Landscape"))) return false;
+ if(!A || (!A->GetClass()->GetName().Contains(TEXT("Landscape")) && Hit.ImpactNormal.Z<0.90f)) return false;
  if(Hit.ImpactPoint.Z< -50.f) return false;      // under the bay
  Out=Hit.ImpactPoint;return true;
 }
@@ -1119,10 +1303,12 @@ const TMap<FString,FString>& ACoHEnemySpawner::BodyFor(const FCoHVillainDef* V,i
  // groups' bodies under a faction (Mastermind demonlings, a Behemoth and Duke
  // Mordrogar under Hellions, Necromancy undead under Skulls) and named
  // characters (archvillains, Godwin Blaire, Kelvin): never a random street thug
- auto Special=[](const FString& N)
+ const bool bAllowBoss=V && V->Rank.Contains(TEXT("Boss"));
+ auto Special=[bAllowBoss](const FString& N)
  {
   static const TCHAR* Prefixes[]={TEXT("Mastermind_"),TEXT("Behemoth"),TEXT("Duke_"),TEXT("Model_"),TEXT("Necromancy_"),TEXT("Eidolon_")};
   for(const TCHAR* P:Prefixes) if(N.StartsWith(P,ESearchCase::IgnoreCase)) return true;
+  if(!bAllowBoss && N.Contains(TEXT("Boss"),ESearchCase::IgnoreCase)) return true;
   return N.Contains(TEXT("_AV_"),ESearchCase::IgnoreCase) || N.Contains(TEXT("Demon"),ESearchCase::IgnoreCase);
  };
  TArray<const TMap<FString,FString>*> Plain;
@@ -1429,6 +1615,229 @@ void ACoHCombatEnemy::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
  DOREPLIFETIME(ACoHCombatEnemy, KitModel);
  DOREPLIFETIME(ACoHCombatEnemy, NetLook);
  DOREPLIFETIME(ACoHCombatEnemy, PetLook);
+ DOREPLIFETIME(ACoHCombatEnemy, bIsRival);
+ DOREPLIFETIME(ACoHCombatEnemy, bIsArchVillain);
+ DOREPLIFETIME(ACoHCombatEnemy, bInShowdown);
+ DOREPLIFETIME(ACoHCombatEnemy, bPhase2Triggered);
+ DOREPLIFETIME(ACoHCombatEnemy, bEscaping);
+ DOREPLIFETIME(ACoHCombatEnemy, EscapeMethodRaw);
+ DOREPLIFETIME(ACoHCombatEnemy, EscapeProgress);
+ DOREPLIFETIME(ACoHCombatEnemy, EscapeTimeLeft);
+ DOREPLIFETIME(ACoHCombatEnemy, RivalStage);
+ DOREPLIFETIME(ACoHCombatEnemy, RivalId);
+ DOREPLIFETIME(ACoHCombatEnemy, RivalDisplayName);
+ DOREPLIFETIME(ACoHCombatEnemy, AdaptedDamageName);
+}
+
+void ACoHCombatEnemy::OnRep_Nemesis()
+{
+ ApplyNemesisVisuals();
+}
+
+void ACoHCombatEnemy::ApplyNemesisVisuals()
+{
+ if(bNemesisVisualsApplied || (!bIsRival && !bIsArchVillain)) return;
+ bNemesisVisualsApplied=true;
+ UPointLightComponent* Aura=NewObject<UPointLightComponent>(this);
+ Aura->SetupAttachment(GetCapsuleComponent());
+ Aura->SetRelativeLocation(FVector(0.f,0.f,45.f));
+ Aura->SetIntensity(bIsArchVillain ? 5500.f : 3200.f);
+ Aura->SetAttenuationRadius(420.f);
+ Aura->SetLightColor(bIsArchVillain ? FLinearColor(1.f,0.12f,0.16f) : FLinearColor(1.f,0.38f,0.10f));
+ Aura->SetCastShadows(false);
+ Aura->RegisterComponent();
+
+ if(UStaticMesh* Cyl=LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+ {
+  UStaticMeshComponent* Ring=NewObject<UStaticMeshComponent>(this);
+  Ring->SetupAttachment(GetCapsuleComponent());
+  Ring->SetStaticMesh(Cyl);
+  Ring->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  Ring->SetCanEverAffectNavigation(false);
+  Ring->SetRelativeLocation(FVector(0.f,0.f,-86.f));
+  Ring->SetRelativeScale3D(FVector(1.35f,1.35f,0.03f));
+  Ring->RegisterComponent();
+  if(UMaterialInterface* Base=LoadObject<UMaterialInterface>(nullptr,TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+   if(UMaterialInstanceDynamic* M=Ring->CreateAndSetMaterialInstanceDynamicFromMaterial(0,Base))
+    M->SetVectorParameterValue(TEXT("Color"),bIsArchVillain ? FLinearColor(1.f,0.10f,0.14f) : FLinearColor(1.f,0.45f,0.08f));
+ }
+}
+
+void ACoHCombatEnemy::TryStartEscape(APawn* Hero)
+{
+ if(!HasAuthority() || !bIsRival || bEscaping || bEscapeAttemptedThisFight || bInShowdown || IsDead()) return;
+ bEscapeAttemptedThisFight=true;
+ bEscaping=true;
+ EscapeHero=Hero;
+ EscapeOrigin=GetActorLocation();
+ EscapeElapsed=0.f;
+ EscapeLeapCount=0;
+ NextEscapeLeapAt=0.0;
+
+ ECoHEscapeMethod Method=(ECoHEscapeMethod)EscapeMethodRaw;
+ if(Method==ECoHEscapeMethod::None)
+ {
+  Method=UCoHNemesisSubsystem::PickEscapeMethodForFaction(Faction);
+  EscapeMethodRaw=(uint8)Method;
+ }
+
+ switch(Method)
+ {
+ case ECoHEscapeMethod::PortalWarp:
+  EscapeDuration=4.8f;
+  SayLine(TEXT("=Opening a dimensional rift! You'll never catch me!"),Hero);
+  break;
+ case ECoHEscapeMethod::JetpackLiftOff:
+  EscapeDuration=4.6f;
+  GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+  SayLine(TEXT("=Thrusters engaged — see you next time, hero!"),Hero);
+  break;
+ case ECoHEscapeMethod::SuperLeapEscape:
+  EscapeDuration=5.5f;
+  SayLine(TEXT("=Eat shockwave — I'm out of here!"),Hero);
+  if(ACharacter* HeroChar=Cast<ACharacter>(Hero))
+  {
+   FVector Push=(HeroChar->GetActorLocation()-GetActorLocation()).GetSafeNormal2D()*520.f+FVector(0,0,220.f);
+   HeroChar->LaunchCharacter(Push,true,false);
+  }
+  break;
+ case ECoHEscapeMethod::SmokeBombSprint:
+ default:
+  EscapeDuration=5.8f;
+  GetCharacterMovement()->MaxWalkSpeed=760.f;
+  SayLine(TEXT("=Smoke out! This isn't over!"),Hero);
+  break;
+ }
+
+ EscapeProgress=0.f;
+ EscapeTimeLeft=EscapeDuration;
+ if(Powers) Powers->MulticastText(FString::Printf(TEXT("ESCAPING: %s!"),*FCoHRivalRecord::EscapeMethodLabel(Method)),FLinearColor(1.f,0.72f,0.10f));
+ CoHWorldAudio::PlayCue(this,ECoHAudioCue::EscapeAlarm);
+
+ // Visual beacon/smoke/portal marker during escape
+ if(UWorld* W=GetWorld())
+ {
+  if(AActor* Vfx=W->SpawnActor<AActor>(AActor::StaticClass(),GetActorLocation(),FRotator::ZeroRotator))
+  {
+   UStaticMeshComponent* M=NewObject<UStaticMeshComponent>(Vfx);
+   Vfx->SetRootComponent(M);
+   UStaticMesh* Shape=LoadObject<UStaticMesh>(nullptr,
+    Method==ECoHEscapeMethod::PortalWarp ? TEXT("/Engine/BasicShapes/Cylinder.Cylinder") : TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+   if(Shape) M->SetStaticMesh(Shape);
+   M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+   M->SetCanEverAffectNavigation(false);
+   M->SetWorldScale3D(Method==ECoHEscapeMethod::PortalWarp ? FVector(2.2f,2.2f,0.12f) : FVector(2.8f,2.8f,2.8f));
+   M->RegisterComponent();
+   if(UMaterialInterface* Base=LoadObject<UMaterialInterface>(nullptr,TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+    if(UMaterialInstanceDynamic* Mat=M->CreateAndSetMaterialInstanceDynamicFromMaterial(0,Base))
+    {
+     const FLinearColor C=(Method==ECoHEscapeMethod::PortalWarp) ? FLinearColor(0.75f,0.15f,1.f)
+      : (Method==ECoHEscapeMethod::JetpackLiftOff ? FLinearColor(1.f,0.55f,0.12f) : FLinearColor(0.28f,0.28f,0.32f));
+     Mat->SetVectorParameterValue(TEXT("Color"),C);
+    }
+   Vfx->SetLifeSpan(Method==ECoHEscapeMethod::PortalWarp ? EscapeDuration+0.5f : 1.8f);
+   EscapeVfxActor=Vfx;
+  }
+ }
+ UE_LOG(LogTemp,Log,TEXT("CoH Nemesis: '%s' started escape routine '%s' (%.1fs)"),*RivalDisplayName,*FCoHRivalRecord::EscapeMethodLabel(Method),EscapeDuration);
+}
+
+void ACoHCombatEnemy::InterruptEscape(const TCHAR* Reason)
+{
+ if(!bEscaping) return;
+ bEscaping=false;
+ EscapeProgress=0.f;
+ EscapeTimeLeft=0.f;
+ if(EscapeVfxActor.IsValid()){ EscapeVfxActor->Destroy(); EscapeVfxActor.Reset(); }
+ if(GetCharacterMovement()->MovementMode==MOVE_Flying)
+  GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+ GetCharacterMovement()->MaxWalkSpeed=420.f;
+ if(Powers) Powers->MulticastText(Reason ? Reason : TEXT("ESCAPE INTERRUPTED!"),FLinearColor(0.25f,0.95f,0.45f));
+ SayLine(TEXT("=Ugh! You stopped my getaway — then we settle this here!"),EscapeHero.Get());
+ UE_LOG(LogTemp,Log,TEXT("CoH Nemesis: '%s' escape interrupted (%s)"),*RivalDisplayName,Reason?Reason:TEXT("mez"));
+}
+
+void ACoHCombatEnemy::FinishEscapeSuccess()
+{
+ if(!HasAuthority() || !bEscaping || IsDead()) return;
+ bEscaping=false;
+ if(EscapeVfxActor.IsValid()){ EscapeVfxActor->Destroy(); EscapeVfxActor.Reset(); }
+ APawn* Hero=EscapeHero.IsValid() ? EscapeHero.Get() : Target.Get();
+ if(!Hero)
+ {
+  if(APlayerController* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr)
+   Hero=PC->GetPawn();
+ }
+ if(UCoHNemesisSubsystem* Sub=UCoHNemesisSubsystem::Get(this))
+ {
+  FCoHRivalRecord OutRec;
+  Sub->RecordRivalEscaped(Hero,RivalId,(ECoHEscapeMethod)EscapeMethodRaw,LastHeroDamageType,LastHeroPowerHit,OutRec);
+ }
+ if(Powers) Powers->MulticastText(TEXT("ESCAPED!"),FLinearColor(1.f,0.45f,0.1f));
+ Destroy();
+}
+
+bool ACoHCombatEnemy::TickEscape(float Delta,AAIController* AI)
+{
+ if(!bEscaping || IsDead()) return false;
+ EscapeElapsed+=Delta;
+ EscapeProgress=FMath::Clamp(EscapeElapsed/FMath::Max(0.5f,EscapeDuration),0.f,1.f);
+ EscapeTimeLeft=FMath::Max(0.f,EscapeDuration-EscapeElapsed);
+
+ APawn* Hero=EscapeHero.IsValid()?EscapeHero.Get():Target.Get();
+ FVector Away=Hero ? (GetActorLocation()-Hero->GetActorLocation()).GetSafeNormal2D() : GetActorForwardVector().GetSafeNormal2D();
+ if(Away.IsNearlyZero()) Away=FVector::ForwardVector;
+ const ECoHEscapeMethod Method=(ECoHEscapeMethod)EscapeMethodRaw;
+ const double Now=GetWorld()->GetTimeSeconds();
+
+ switch(Method)
+ {
+ case ECoHEscapeMethod::PortalWarp:
+  if(AI) AI->StopMovement();
+  GetCharacterMovement()->StopMovementImmediately();
+  SetActorRotation(FRotator(0.f,GetActorRotation().Yaw+Delta*180.f,0.f));
+  SetState(ECoHEnemyState::Idle);
+  break;
+
+ case ECoHEscapeMethod::JetpackLiftOff:
+  if(AI) AI->StopMovement();
+  if(GetCharacterMovement()->MovementMode!=MOVE_Flying)
+   GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+  SetActorLocation(GetActorLocation()+(FVector(0,0,460.f)+Away*190.f)*Delta,true);
+  SetActorRotation(Away.Rotation());
+  if(GetActorLocation().Z-EscapeOrigin.Z>=1950.f){ FinishEscapeSuccess(); return true; }
+  break;
+
+ case ECoHEscapeMethod::SuperLeapEscape:
+  if(Now>=NextEscapeLeapAt && EscapeLeapCount<3)
+  {
+   ++EscapeLeapCount;
+   NextEscapeLeapAt=Now+1.75;
+   LaunchCharacter(Away*1150.f+FVector(0,0,680.f),true,true);
+   SetActorRotation(Away.Rotation());
+   SetState(ECoHEnemyState::Chase);
+  }
+  break;
+
+ case ECoHEscapeMethod::SmokeBombSprint:
+ default:
+  SetState(ECoHEnemyState::Chase);
+  GetCharacterMovement()->MaxWalkSpeed=760.f;
+  MoveToward(AI,GetActorLocation()+Away*1400.f,nullptr,60.f,Now);
+  if(Hero && FVector::Dist2D(GetActorLocation(),Hero->GetActorLocation())>=5500.f)
+  {
+   FinishEscapeSuccess();
+   return true;
+  }
+  break;
+ }
+
+ if(EscapeElapsed>=EscapeDuration)
+ {
+  FinishEscapeSuccess();
+  return true;
+ }
+ return true;
 }
 void ACoHCombatEnemy::PublishLook()
 {
@@ -1501,26 +1910,41 @@ ACoHCombatEnemy* ACoHCombatEnemy::SpawnPet(AActor* Owner,FName Power,const FStri
  bool bUntouchablePet=false;
  for(const FName& Id:V->Powers) if(Id.ToString().StartsWith(TEXT("Pets.ResistAll"))) bUntouchablePet=true;
  if(V->AIConfig.Contains(TEXT("Untargetable"))) bUntouchablePet=true;
- const bool bStill=V->AIConfig==TEXT("Pets_Ignore") || V->AIConfig==TEXT("Pets_Workbench") || V->AIConfig.Contains(TEXT("Stationary"));
+ bool bHazardCostume=false;
+ if(const TArray<FString>* Costumes=V->CostumesAt(InLevel))
+ {
+  for(const FString& C:*Costumes)
+  {
+   if(C.Equals(TEXT("Puddle"),ESearchCase::IgnoreCase) || C.Equals(TEXT("Pet_NoCollision"),ESearchCase::IgnoreCase)
+      || C.Contains(TEXT("Invisible"),ESearchCase::IgnoreCase) || C.Equals(TEXT("None"),ESearchCase::IgnoreCase) || C.Equals(TEXT("Empty"),ESearchCase::IgnoreCase))
+   { bHazardCostume=true; break; }
+  }
+ }
+ bool bHasClickFoe=false;
+ for(const FName& Id:V->Powers)
+ {
+  if(Id.ToString().StartsWith(TEXT("Pets.ResistAll"))) continue;
+  if(const FCoHPowerDef* PDef=DB->FindPower(Id))
+   if(PDef->Type==TEXT("kClick") && PDef->Target==TEXT("kFoe")) { bHasClickFoe=true; break; }
+ }
+ bool bStill=V->AIConfig==TEXT("Pets_Ignore") || V->AIConfig==TEXT("Pets_Workbench") || V->AIConfig.Contains(TEXT("Stationary"));
+ const bool bInvisiblePatch=bUntouchablePet && (bStill || bHazardCostume || !bHasClickFoe);
+ if(bInvisiblePatch) bStill=true;
  // on the ground under the spot
  FVector Spot=At; FHitResult Hit; FCollisionQueryParams Q(SCENE_QUERY_STAT(CoHPetSpot),false,Owner);
  if(W->LineTraceSingleByChannel(Hit,At+FVector(0,0,300),At-FVector(0,0,2000),ECC_Visibility,Q)) Spot=Hit.ImpactPoint;
  const FRotator Rot(0,Owner->GetActorRotation().Yaw,0);
- ACoHCombatEnemy* E=nullptr;
- if(!bUntouchablePet || !bStill)
-  if(ACoHEnemySpawner* S=Cast<ACoHEnemySpawner>(UGameplayStatics::GetActorOfClass(W,ACoHEnemySpawner::StaticClass())))
-   E=S->SpawnKitVillain(VillainName,InLevel,Spot,Rot);       // the pet's own model when it was imported
- if(E && E->Villain!=VillainName){ E->Destroy(); E=nullptr; }
- if(!E)
+ FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+ ACoHCombatEnemy* E=W->SpawnActor<ACoHCombatEnemy>(Spot+FVector(0,0,95),Rot,SP);
+ if(!E) return nullptr;
+ E->Home=E->GetActorLocation();
+ // Never substitute random gang human models from Catalog[Group] for pets or hazard puddles
+ if(bInvisiblePatch || !E->InitializeFromKit(VillainName,InLevel))
  {
-  FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-  E=W->SpawnActor<ACoHCombatEnemy>(Spot+FVector(0,0,95),Rot,SP);
-  if(!E) return nullptr;
-  E->Home=E->GetActorLocation();
   E->ApplyVillain(VillainName,InLevel);
   E->SpawnDefaultController();
   if(E->Ragdoll) E->Ragdoll->bEnabled=false;
-  if(!bUntouchablePet || !bStill){ E->PetLook=1; E->OnRep_PetLook(); }
+  if(!bUntouchablePet && !bInvisiblePatch){ E->PetLook=1; E->OnRep_PetLook(); }
  }
  E->bPet=true; E->bStationaryPet=bStill; E->PetOwner=Owner; E->PetPower=Power;
  E->Faction=FString(); E->GroupId=INDEX_NONE; E->IdleBehavior=TEXT("Loiter");
@@ -1546,6 +1970,26 @@ void ACoHCombatEnemy::DismissPets(const AActor* Owner,FName Power)
  if(!Owner) return;
  for(TActorIterator<ACoHCombatEnemy> It(Owner->GetWorld());It;++It)
   if(It->bPet && It->PetOwner.Get()==Owner && (Power.IsNone() || It->PetPower==Power)) It->Destroy();
+}
+void ACoHCombatEnemy::CommandPets(const AActor* Owner,ECoHPetCommand Cmd,ECoHPetStance Stance,bool bChangeCmd,bool bChangeStance,AActor* TargetActor)
+{
+ if(!Owner || !Owner->GetWorld()) return;
+ for(TActorIterator<ACoHCombatEnemy> It(Owner->GetWorld());It;++It)
+ {
+  if(!It->bPet || It->PetOwner.Get()!=Owner || It->bStationaryPet) continue;
+  if(bChangeCmd)
+  {
+   It->PetCommand=Cmd;
+   if(Cmd==ECoHPetCommand::Stay){ It->PetStaySpot=It->GetActorLocation(); It->Target=nullptr; It->PetCommandTarget.Reset(); }
+   else if(Cmd==ECoHPetCommand::Follow){ It->Target=nullptr; It->PetCommandTarget.Reset(); }
+   else if(Cmd==ECoHPetCommand::Attack){ It->PetCommandTarget=Cast<APawn>(TargetActor); if(APawn* P=Cast<APawn>(TargetActor)) It->Target=P; }
+  }
+  if(bChangeStance)
+  {
+   It->PetStance=Stance;
+   if(Stance==ECoHPetStance::Passive){ It->Target=nullptr; It->PetCommandTarget.Reset(); }
+  }
+ }
 }
 AActor* ACoHCombatEnemy::CreditFor(AActor* Causer)
 {
@@ -1621,47 +2065,61 @@ void ACoHCombatEnemy::PetThink(float Delta,AAIController* AI)
   return IsValid(P) && C && !C->IsDefeated() && !C->bUntouchable && Powers->IsFoe(C);
  };
  if(Target && (!Valid(Target) || FVector::Dist(Target->GetActorLocation(),O->GetActorLocation())>2500.f)) Target=nullptr;
+ if(PetCommand==ECoHPetCommand::Attack && PetCommandTarget.IsValid() && Valid(PetCommandTarget.Get()))
+  Target=PetCommandTarget.Get();
+ if(PetStance==ECoHPetStance::Passive && PetCommand!=ECoHPetCommand::Attack)
+  Target=nullptr;
  if(TauntedBy.IsValid() && Now<TauntUntil && Valid(TauntedBy.Get())) Target=TauntedBy.Get();
- if(Now>=NextPetScan)
+ if(Now>=NextPetScan && PetStance!=ECoHPetStance::Passive)
  {
   NextPetScan=Now+0.5;
-  // who to fight: whoever hurt me or the owner most, else the nearest foe in view
+  // who to fight: Aggressive hunts nearby foes; Defensive only fights foes threatening owner/pet
   APawn* Best=nullptr; float BestScore=-1.f;
   const float Reach=bStationaryPet?FMath::Max(AggroRange,2000.f):1500.f;
   for(TActorIterator<ACharacter> It(GetWorld());It;++It)
   {
    APawn* P=*It;
    if(!Valid(P)) continue;
+   const ACoHCombatEnemy* V=Cast<ACoHCombatEnemy>(P);
+   const bool bAttackingUs=(Threat.Contains(P) || (V && (V->Target==O || V->Target==this)));
+   if(PetStance==ECoHPetStance::Defensive && !bAttackingUs && P!=PetCommandTarget.Get()) continue;
    const float DMe=FVector::Dist(P->GetActorLocation(),GetActorLocation());
    const float DOwner=FVector::Dist(P->GetActorLocation(),O->GetActorLocation());
    if(FMath::Min(DMe,DOwner)>Reach || !CanSee(P)) continue;
    float Score=10000.f-DMe;
    if(const float* T=Threat.Find(P)) Score+=*T*100.f;
-   if(const ACoHCombatEnemy* V=Cast<ACoHCombatEnemy>(P)) if(V->Target==O || V->Target==this) Score+=3000.f;   // defend
+   if(V && (V->Target==O || V->Target==this)) Score+=3000.f;   // defend
    if(P==Target) Score+=1500.f;      // stick with it
    if(Score>BestScore){BestScore=Score;Best=P;}
   }
-  Target=Best;
+  if(Best || PetCommand!=ECoHPetCommand::Attack) Target=Best;
  }
  if(!Target)
  {
   AI->ClearFocus(EAIFocusPriority::Gameplay);
   if(bStationaryPet){ SetState(ECoHEnemyState::Idle); return; }
+  if(PetCommand==ECoHPetCommand::Stay)
+  {
+   if(FVector::Dist2D(GetActorLocation(),PetStaySpot)>180.f)
+   { SetState(ECoHEnemyState::Chase); MoveToward(AI,PetStaySpot,nullptr,90.f,Now); }
+   else { AI->StopMovement(); SetState(ECoHEnemyState::Idle); }
+   return;
+  }
   // heel: stay near the owner
   if(FVector::Dist2D(GetActorLocation(),O->GetActorLocation())>400.f)
   {
    SetState(ECoHEnemyState::Chase);
    GetCharacterMovement()->MaxWalkSpeed=FMath::Max(640.f,O->GetVelocity().Size2D()*1.1f);
-   if(Now>=NextPathTime){ GoToActor(O,250.f); NextPathTime=Now+0.4; }
+   MoveToward(AI,O->GetActorLocation(),O,250.f,Now);
   }
-  else { AI->StopMovement(); SetState(ECoHEnemyState::Idle); }
+  else { AI->StopMovement(); FaceMovement(); SetState(ECoHEnemyState::Idle); }
   return;
  }
  const float Distance=FVector::Dist(GetActorLocation(),Target->GetActorLocation());
  float Reach=0; const FName Use=PickAttack(Distance,Reach);
  if(Reach>0 && Distance<=Reach && CanSee(Target))
  {
-  AI->StopMovement(); GetCharacterMovement()->StopMovementImmediately(); AI->SetFocus(Target);
+  AI->StopMovement(); GetCharacterMovement()->StopMovementImmediately(); FaceTarget(Target);
   if(!Use.IsNone() && Now>=NextAttackTime)
   {
    const UCoHPowerDatabase* DB=UCoHPowerDatabase::Get(this);
@@ -1677,5 +2135,5 @@ void ACoHCombatEnemy::PetThink(float Delta,AAIController* AI)
  }
  if(bStationaryPet || Reach<=0){ SetState(ECoHEnemyState::Idle); return; }
  SetState(ECoHEnemyState::Chase);
- if(Now>=NextPathTime){ GoToActor(Target,FMath::Max(80.f,Reach*0.7f)); NextPathTime=Now+0.4; }
+ MoveToward(AI,Target->GetActorLocation(),Target,FMath::Max(80.f,Reach*0.7f),Now);
 }

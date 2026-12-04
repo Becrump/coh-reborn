@@ -56,9 +56,13 @@ class COHREBORN_API ARebornMonorail : public AActor
 public:
 	ARebornMonorail();
 
-	/** Actor whose spline is the track (beam top = spline). */
+	/** Actor whose spline is the track (beam top = spline). If unset, BuiltInTrack is used. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Monorail")
 	TObjectPtr<AActor> Track;
+
+	/** Built-in spline component used directly when no external Track actor is assigned. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Monorail")
+	TObjectPtr<USplineComponent> BuiltInTrack;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Monorail")
 	TArray<FRebornMonorailStop> Stops;
@@ -101,6 +105,14 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Monorail")
 	float DoorSlide = 85.f;
 
+	/** Closed continuous loop around Paragon City (wraps from end of spline back to start). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Monorail")
+	bool bClosedLoop = false;
+
+	/** Allow riders to pick any station on this line for scenic express arrival (no loading screen!). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Monorail|Travel")
+	bool bEnableStopExpress = true;
+
 	/** Zones this line serves. Riders pick one in the train; when the train
 	 *  heads into the tunnel portal at either end of the line
 	 *  the server takes everyone through the ride level to that zone. */
@@ -113,6 +125,15 @@ public:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Destination, BlueprintReadOnly, Category = "Monorail|Travel")
 	int32 Destination = INDEX_NONE;
+
+	UPROPERTY(ReplicatedUsing = OnRep_ExpressStop, BlueprintReadOnly, Category = "Monorail|Travel")
+	int32 ExpressTargetStop = INDEX_NONE;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Monorail|Travel")
+	double ClockShift = 0.0;
+
+	UFUNCTION(BlueprintCallable, Category = "Monorail")
+	void ChooseStop(int32 StopIndex, APawn* Who);
 
 	/** Server: a rider chose a destination. */
 	void ChooseDestination(int32 Index, APawn* Who);
@@ -133,6 +154,7 @@ public:
 	FText NextStopName() const;
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void OnConstruction(const FTransform& Transform) override;
 
@@ -164,12 +186,16 @@ private:
 	TArray<FLeg> Legs;
 	float Cycle = 0.f;
 	float StartOffset = 0.f;
+	double ExpressDepartTime = -1.0;
 	bool bTravelling = false;
 	bool IsAboard(const APawn* Pawn) const;
 	void TickTravel(float Dist);
+	void TickExpress(double BaseNow);
 	void UpdateMenu();
 	UFUNCTION()
 	void OnRep_Destination();
+	UFUNCTION()
+	void OnRep_ExpressStop();
 	TSharedPtr<class SWidget> Menu;
 	TWeakObjectPtr<class APlayerController> MenuPlayer;
 	bool bMenuDismissed = false;

@@ -80,17 +80,21 @@ void CoHPortMapper::OpenPorts(const TArray<int32>& Ports, const FString& LocalIp
 
 void CoHPortMapper::ClosePorts(const TArray<int32>& Ports)
 {
-#if PLATFORM_WINDOWS
-	const HRESULT Init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	IUPnPNAT* Nat = nullptr;
-	if (IStaticPortMappingCollection* Coll = UPnPMappings(Nat))
+	if (Ports.IsEmpty()) return;
+	Async(EAsyncExecution::Thread, [Ports]()
 	{
-		BSTR Udp = SysAllocString(L"UDP");
-		for (const int32 Port : Ports) Coll->Remove(Port, Udp);
-		SysFreeString(Udp);
-		Coll->Release();
-	}
-	if (Nat) Nat->Release();
-	if (SUCCEEDED(Init)) CoUninitialize();
+#if PLATFORM_WINDOWS
+		const HRESULT Init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		IUPnPNAT* Nat = nullptr;
+		if (IStaticPortMappingCollection* Coll = UPnPMappings(Nat))
+		{
+			BSTR Udp = SysAllocString(L"UDP");
+			for (const int32 Port : Ports) Coll->Remove(Port, Udp);
+			SysFreeString(Udp);
+			Coll->Release();
+		}
+		if (Nat) Nat->Release();
+		if (SUCCEEDED(Init)) CoUninitialize();
 #endif
+	});
 }

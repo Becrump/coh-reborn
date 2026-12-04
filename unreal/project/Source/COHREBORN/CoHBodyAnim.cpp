@@ -4,6 +4,7 @@
 #include "AnimationRuntime.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Misc/ScopeExit.h"
 
 float FCoHAnimSegment::Length() const
 {
@@ -15,6 +16,62 @@ float FCoHAnimSegment::Length() const
 }
 
 // ------------------------------------------------------------------ proxy
+void FCoHBodyAnimProxy::RebuildMirrorTables(const FBoneContainer& BoneContainer)
+{
+	const int32 NumBones = BoneContainer.GetCompactPoseNumBones();
+	CompactPoseMirrorBones.Reset(NumBones);
+	ComponentSpaceRefRotations.Reset();
+	if (NumBones <= 0 || !BoneContainer.IsValid()) return;
+
+	const FReferenceSkeleton& RefSkel = BoneContainer.GetReferenceSkeleton();
+	CompactPoseMirrorBones.SetNumUninitialized(NumBones);
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const FCompactPoseBoneIndex CPIdx(i);
+		CompactPoseMirrorBones[i] = CPIdx; // center bones self-mirror across EAxis::X
+
+		const int32 MeshIdx = BoneContainer.MakeMeshPoseIndex(CPIdx).GetInt();
+		if (!RefSkel.IsValidIndex(MeshIdx)) continue;
+		const FString Name = RefSkel.GetBoneName(MeshIdx).ToString();
+		FString Mirrored;
+		if (Name.EndsWith(TEXT("_L"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(2) + TEXT("_R");
+		else if (Name.EndsWith(TEXT("_R"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(2) + TEXT("_L");
+		else if (Name.EndsWith(TEXT("_l"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(2) + TEXT("_r");
+		else if (Name.EndsWith(TEXT("_r"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(2) + TEXT("_l");
+		else if (Name.Len() >= 3 && Name.EndsWith(TEXT("L"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(1) + TEXT("R");
+		else if (Name.Len() >= 3 && Name.EndsWith(TEXT("R"), ESearchCase::CaseSensitive)) Mirrored = Name.LeftChop(1) + TEXT("L");
+		else if (Name.Contains(TEXT("Left"), ESearchCase::CaseSensitive)) Mirrored = Name.Replace(TEXT("Left"), TEXT("Right"), ESearchCase::CaseSensitive);
+		else if (Name.Contains(TEXT("Right"), ESearchCase::CaseSensitive)) Mirrored = Name.Replace(TEXT("Right"), TEXT("Left"), ESearchCase::CaseSensitive);
+
+		if (!Mirrored.IsEmpty() && Mirrored != Name)
+		{
+			const int32 MirrorMeshIdx = RefSkel.FindBoneIndex(FName(*Mirrored));
+			if (MirrorMeshIdx != INDEX_NONE)
+			{
+				const FCompactPoseBoneIndex MirrorCPIdx = BoneContainer.MakeCompactPoseIndex(FMeshPoseBoneIndex(MirrorMeshIdx));
+				if (MirrorCPIdx.IsValid()) CompactPoseMirrorBones[i] = MirrorCPIdx;
+			}
+		}
+	}
+
+	ComponentSpaceRefRotations.SetNumUninitialized(NumBones);
+	if (BoneContainer.GetRefPoseArray().Num() > 0)
+	{
+		ComponentSpaceRefRotations[FCompactPoseBoneIndex(0)] = BoneContainer.GetRefPoseTransform(FCompactPoseBoneIndex(0)).GetRotation();
+		for (FCompactPoseBoneIndex BoneIndex(1); BoneIndex < NumBones; ++BoneIndex)
+		{
+			const FCompactPoseBoneIndex ParentIdx = BoneContainer.GetParentBoneIndex(BoneIndex);
+			ComponentSpaceRefRotations[BoneIndex] = ComponentSpaceRefRotations[ParentIdx] * BoneContainer.GetRefPoseTransform(BoneIndex).GetRotation();
+		}
+	}
+}
+
+void FCoHBodyAnimProxy::CacheBones()
+{
+	FAnimInstanceProxy::CacheBones();
+	RebuildMirrorTables(GetRequiredBones());
+}
+
 void FCoHBodyAnimProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaSeconds)
 {
 	FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
@@ -65,9 +122,87 @@ static void BlendFrom(FPoseContext& Output, const TArray<FTransform>& From, floa
 	}
 }
 
+static void ApplyBodyScales(FPoseContext& Output, const FCoHBodyScales& S)
+{
+	// Zero-shear hierarchical proportion scaling:
+	// Uniform scale (s, s, s) commutes with every 3D bone rotation (zero shear!),
+	// and cancelling (1/s) on immediate children prevents parent scales from compounding
+	// or elongating downstream limbs/spine!
+	const FBoneContainer& BC = Output.Pose.GetBoneContainer();
+	auto MulUniform = [&](const TCHAR* Name, float Mult)
+	{
+		if (FMath::IsNearlyEqual(Mult, 1.f, 0.001f)) return;
+		const int32 MeshIdx = BC.GetPoseBoneIndexForBoneName(Name);
+		if (MeshIdx == INDEX_NONE) return;
+		const FCompactPoseBoneIndex Idx = BC.MakeCompactPoseIndex(FMeshPoseBoneIndex(MeshIdx));
+		if (Idx == INDEX_NONE) return;
+		const FVector Cur = Output.Pose[Idx].GetScale3D();
+		Output.Pose[Idx].SetScale3D(FVector(
+			FMath::Clamp(Cur.X * Mult, 0.70f, 1.38f),
+			FMath::Clamp(Cur.Y * Mult, 0.70f, 1.38f),
+			FMath::Clamp(Cur.Z * Mult, 0.70f, 1.38f)));
+	};
+	auto ApplyIsolated = [&](const TCHAR* ParentName, float Scale, std::initializer_list<const TCHAR*> Children)
+	{
+		const float Clamped = FMath::Clamp(Scale, 0.80f, 1.24f);
+		if (FMath::IsNearlyEqual(Clamped, 1.f, 0.001f)) return;
+		MulUniform(ParentName, Clamped);
+		const float Inv = 1.f / Clamped;
+		for (const TCHAR* Child : Children) MulUniform(Child, Inv);
+	};
+
+	const float P = FMath::Clamp(S.Physique, -1.f, 1.f);
+	const float HeadS = 1.f + FMath::Clamp(S.Head, -1.f, 1.f) * 0.18f;
+	const float ChestS = 1.f + FMath::Clamp(S.Chest * 0.16f + P * 0.10f, -0.18f, 0.22f);
+	const float ShldS = 1.f + FMath::Clamp(S.Shoulders * 0.16f + P * 0.08f, -0.18f, 0.20f);
+	const float WaistS = 1.f + FMath::Clamp(S.Waist * 0.15f - P * 0.04f, -0.18f, 0.20f);
+	const float HipsS = 1.f + FMath::Clamp(S.Hips * 0.15f + P * 0.05f, -0.18f, 0.20f);
+	const float ArmsS = 1.f + FMath::Clamp(S.Arms * 0.15f + P * 0.08f, -0.18f, 0.20f);
+	const float LegsS = 1.f + FMath::Clamp(S.Legs * 0.15f + P * 0.07f, -0.18f, 0.20f);
+
+	// Apply isolated uniform scales from root outward, cancelling 1/s on immediate children
+	ApplyIsolated(TEXT("HIPS"), HipsS, { TEXT("WAIST"), TEXT("ULEGL"), TEXT("ULEGR") });
+	ApplyIsolated(TEXT("WAIST"), WaistS, { TEXT("CHEST") });
+	ApplyIsolated(TEXT("CHEST"), ChestS, { TEXT("NECK"), TEXT("COL_L"), TEXT("COL_R") });
+	ApplyIsolated(TEXT("COL_L"), ShldS, { TEXT("UARML") });
+	ApplyIsolated(TEXT("COL_R"), ShldS, { TEXT("UARMR") });
+	ApplyIsolated(TEXT("UARML"), ArmsS, { TEXT("HANDL") });
+	ApplyIsolated(TEXT("UARMR"), ArmsS, { TEXT("HANDR") });
+	ApplyIsolated(TEXT("ULEGL"), LegsS, { TEXT("FOOTL") });
+	ApplyIsolated(TEXT("ULEGR"), LegsS, { TEXT("FOOTR") });
+	MulUniform(TEXT("HEAD"), HeadS);
+}
+
+static void ApplyShieldGuard(FPoseContext& Output, float Alpha, bool bRightArm, float OutwardDeg)
+{
+	if (Alpha <= 0.005f) return;
+	const FBoneContainer& BC = Output.Pose.GetBoneContainer();
+	const FReferenceSkeleton& Ref = BC.GetReferenceSkeleton();
+	const float Side = bRightArm ? 1.f : -1.f;
+
+	auto GuardBone = [&](const TCHAR* Name, const FRotator& TargetDelta)
+	{
+		const int32 MeshIdx = Ref.FindBoneIndex(Name);
+		if (MeshIdx == INDEX_NONE) return;
+		const FCompactPoseBoneIndex Idx = BC.MakeCompactPoseIndex(FMeshPoseBoneIndex(MeshIdx));
+		if (!Idx.IsValid()) return;
+		const FQuat RefQ = BC.GetRefPoseTransform(Idx).GetRotation();
+		const FQuat TargetQ = (RefQ * TargetDelta.Quaternion()).GetNormalized();
+		const FQuat CurQ = Output.Pose[Idx].GetRotation();
+		// Slerp ~Alpha toward braced guard pose, leaving (1 - Alpha) of live up/down breathing/stride bob!
+		Output.Pose[Idx].SetRotation(FQuat::Slerp(CurQ, TargetQ, Alpha).GetNormalized());
+	};
+
+	// Upper arm held cleanly out & slightly forward (never swings back across ribs/hip); forearm braced ~35 deg
+	GuardBone(bRightArm ? TEXT("UARMR") : TEXT("UARML"),
+		FRotator(-16.f, Side * (18.f + OutwardDeg), Side * (-22.f - OutwardDeg * 0.45f)));
+	GuardBone(bRightArm ? TEXT("LARMR") : TEXT("LARML"),
+		FRotator(0.f, Side * 34.f, Side * 12.f));
+}
+
 bool FCoHBodyAnimProxy::Evaluate(FPoseContext& Output)
 {
-	if (!Pose.A)
+	if (Pose.bRefPose || !Pose.A)
 	{
 		Output.ResetToRefPose();
 	}
@@ -87,7 +222,19 @@ bool FCoHBodyAnimProxy::Evaluate(FPoseContext& Output)
 		FAnimationRuntime::BlendTwoPosesTogether(DA, DB, Pose.Alpha, Out);
 		if (FMath::Abs(Pose.Lean) > 0.01f) LeanHead(Output, Pose.Lean);
 	}
-	if (Pose.From.IsValid() && Pose.FromAlpha > 0.001f) BlendFrom(Output, *Pose.From, Pose.FromAlpha);
+	if (!Pose.bRefPose && Pose.bMirror)
+	{
+		const FBoneContainer& BC = Output.Pose.GetBoneContainer();
+		if (CompactPoseMirrorBones.Num() != BC.GetCompactPoseNumBones()) RebuildMirrorTables(BC);
+		if (CompactPoseMirrorBones.Num() == BC.GetCompactPoseNumBones() &&
+			ComponentSpaceRefRotations.Num() == BC.GetCompactPoseNumBones())
+		{
+			FAnimationRuntime::MirrorPose(Output.Pose, EAxis::X, CompactPoseMirrorBones, ComponentSpaceRefRotations);
+		}
+	}
+	if (!Pose.bRefPose && Pose.From.IsValid() && Pose.FromAlpha > 0.001f) BlendFrom(Output, *Pose.From, Pose.FromAlpha);
+	if (!Pose.bRefPose && Pose.ShieldGuardAlpha > 0.005f) ApplyShieldGuard(Output, Pose.ShieldGuardAlpha, Pose.bShieldRightArm, Pose.ShieldOutwardDeg);
+	if (!Pose.Scales.IsIdentity()) ApplyBodyScales(Output, Pose.Scales);
 	return true;
 }
 
@@ -99,6 +246,12 @@ FCoHBodyPose UCoHBodyAnim::Current() const
 	P.B = Blend < 1.f ? Previous.Get() : nullptr; P.TimeB = PrevTime;
 	P.Alpha = FMath::Clamp(Blend, 0.f, 1.f);
 	P.Lean = LeanNow;
+	P.Scales = BodyScales;
+	P.bMirror = (Seg != INDEX_NONE && bMirrorSegments);
+	P.bRefPose = bRefPose;
+	P.ShieldGuardAlpha = ShieldGuardAlpha;
+	P.bShieldRightArm = bShieldRightArm;
+	P.ShieldOutwardDeg = ShieldOutwardDeg;
 	if (FromPose.IsValid() && FromTotal > 0.f)
 	{
 		P.From = FromPose;
@@ -126,7 +279,8 @@ void UCoHBodyAnim::BlendFromPose(TArray<FTransform>&& MeshLocal, float Seconds)
 void UCoHBodyAnim::SetBase(UAnimSequenceBase* Clip, bool bInLoop, float InRate)
 {
 	bFrozen = false;
-	if (Clip == Base && bInLoop == bBaseLoop && Seg == INDEX_NONE && Playing == Clip) { BaseRate = InRate; return; }
+	bRefPose = false;
+	if (Clip == Base && bInLoop == bBaseLoop && Seg == INDEX_NONE && Playing == Clip) { BaseRate = InRate; Rate = InRate; return; }
 	Base = Clip; bBaseLoop = bInLoop; BaseRate = InRate;
 	if (Seg == INDEX_NONE && !bAutoLocomotion)
 	{
@@ -135,14 +289,16 @@ void UCoHBodyAnim::SetBase(UAnimSequenceBase* Clip, bool bInLoop, float InRate)
 	}
 }
 
-void UCoHBodyAnim::PlaySegments(const TArray<FCoHAnimSegment>& In, float InRate)
+void UCoHBodyAnim::PlaySegments(const TArray<FCoHAnimSegment>& In, float InRate, bool bInMirror)
 {
 	bFrozen = false;
+	bRefPose = false;
 	Segments.Reset();
 	for (const FCoHAnimSegment& S : In) if (S.Clip && S.Length() > 0.f) Segments.Add(S);
-	if (Segments.Num() == 0) { Seg = INDEX_NONE; return; }
+	if (Segments.Num() == 0) { Seg = INDEX_NONE; bMirrorSegments = false; return; }
 	Seg = 0;
 	SegRate = FMath::Max(0.05f, InRate);
+	bMirrorSegments = bInMirror;
 	Switch(Segments[0].Clip, Segments[0].Start);
 	bLoop = false; Rate = SegRate;
 }
@@ -151,6 +307,7 @@ void UCoHBodyAnim::StopSegments()
 {
 	if (Seg == INDEX_NONE) return;
 	Seg = INDEX_NONE;
+	bMirrorSegments = false;
 	Segments.Reset();
 	float R = 1.f;
 	UAnimSequenceBase* Next = bAutoLocomotion ? PickLocomotion(R) : Base.Get();
@@ -181,7 +338,7 @@ UAnimSequenceBase* UCoHBodyAnim::PickLocomotion(float& OutRate) const
 	const UWorld* W = GetWorld();
 	const bool bCombat = W && W->GetTimeSeconds() < CombatUntil;
 	UAnimSequenceBase* Ready = bCombat && CombatIdle ? CombatIdle.Get() : Idle.Get();
-	if (!M) return Ready;
+	if (!M || bForceGrounded) return Ready;
 	const float Speed = M->Velocity.Size2D();
 	if (M->IsFlying()) return Fly ? Fly.Get() : (Speed > 50.f && Run ? Run.Get() : Ready);
 	if (M->IsFalling())
@@ -201,20 +358,31 @@ UAnimSequenceBase* UCoHBodyAnim::PickLocomotion(float& OutRate) const
 void UCoHBodyAnim::NativeUpdateAnimation(float Dt)
 {
 	Super::NativeUpdateAnimation(Dt);
+	ON_SCOPE_EXIT
+	{
+		GetProxyOnGameThread<FCoHBodyAnimProxy>().Pose = Current();
+	};
 	// head lean: hold its target for the move, then ease back to straight
 	if (LeanHold > 0.f) LeanHold -= Dt; else LeanTarget = 0.f;
 	LeanNow = FMath::FInterpTo(LeanNow, LeanTarget, Dt, 9.f);
 	if (FromPose.IsValid() && (FromLeft -= Dt) <= 0.f) { FromPose.Reset(); FromLeft = FromTotal = 0.f; }
-	if (bFrozen) return;
+	if (bFrozen || bRefPose) return;
 	if (Blend < 1.f) { Blend = FMath::Min(1.f, Blend + Dt / FMath::Max(0.01f, BlendTime)); PrevTime += Dt; }
-	// landing: a short land move when touching down from a fall
-	if (const ACharacter* C = Cast<ACharacter>(TryGetPawnOwner()))
+	// landing: a short land move when touching down from a fall (disabled on showcase pedestal)
+	if (bForceGrounded)
+	{
+		bWasFalling = false;
+		LandLeft = 0.f;
+	}
+	else if (const ACharacter* C = Cast<ACharacter>(TryGetPawnOwner()))
+	{
 		if (const UCharacterMovementComponent* M = C->GetCharacterMovement())
 		{
 			const bool bFalling = M->IsFalling();
 			if (bWasFalling && !bFalling && Land) LandLeft = FMath::Min(Land->GetPlayLength(), 0.35f);
 			bWasFalling = bFalling;
 		}
+	}
 	LandLeft = FMath::Max(0.f, LandLeft - Dt);
 
 	if (Seg != INDEX_NONE)

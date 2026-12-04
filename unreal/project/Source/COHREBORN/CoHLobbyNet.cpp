@@ -208,9 +208,10 @@ void FCoHBeaconClient::Poll(TArray<FReply>& Out)
 		if (!Rest.Split(TEXT(" "), &NonceText, &Json)) continue;
 		FReply R;
 		R.Nonce = (uint32)FCString::Strtoui64(*NonceText, nullptr, 10);
+		const double* T = R.Nonce != 0 ? SentAt.Find(R.Nonce) : nullptr;
+		if (!T) continue;
 		if (!R.Info.FromJson(Json)) continue;
-		const double* T = SentAt.Find(R.Nonce);
-		R.PingMs = T ? float((Now - *T) * 1000.0) : 0.f;
+		R.PingMs = float((Now - *T) * 1000.0);
 		R.Ip = From->ToString(false);
 		R.BeaconPort = From->GetPort();
 		Out.Add(MoveTemp(R));

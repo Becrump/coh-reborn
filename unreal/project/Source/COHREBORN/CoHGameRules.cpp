@@ -2,6 +2,7 @@
 #include "HAL/FileManager.h"
 #include "CoHPowers.h"
 #include "Animation/AnimSequenceBase.h"
+#include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/GameInstance.h"
 #include "Engine/SkeletalMesh.h"
@@ -102,13 +103,13 @@ static FCoHPowerAnim ReadPowerAnim(const TSharedPtr<FJsonObject>& O)
 		for (const auto& Body : (*Moves)->Values)
 		{
 			auto& ByBits = A.Moves.Add(FString(Body.Key));
-			const TSharedPtr<FJsonObject> BO = Body.Value->AsObject();
-			if (!BO.IsValid()) continue;
-			for (const auto& Bits : BO->Values)
+			const TSharedPtr<FJsonObject>* BO = nullptr;
+			if (!Body.Value.IsValid() || !Body.Value->TryGetObject(BO) || !BO || !BO->IsValid()) continue;
+			for (const auto& Bits : (*BO)->Values)
 			{
-				const TSharedPtr<FJsonObject> MO = Bits.Value->AsObject();
+				const TSharedPtr<FJsonObject>* MO = nullptr;
 				const TArray<TSharedPtr<FJsonValue>>* Segs;
-				if (!MO.IsValid() || !MO->TryGetArrayField(TEXT("segments"), Segs)) continue;
+				if (!Bits.Value.IsValid() || !Bits.Value->TryGetObject(MO) || !MO || !MO->IsValid() || !(*MO)->TryGetArrayField(TEXT("segments"), Segs)) continue;
 				auto& List = ByBits.Add(FString(Bits.Key));
 				for (const auto& SV : *Segs)
 				{
@@ -143,11 +144,15 @@ void UCoHGameRules::IndexClips(const FString& Root) const
 	if (ClipIndex.Contains(Root)) return;
 	TMap<FString, FSoftObjectPath>& Idx = ClipIndex.Add(Root);
 	IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	FARFilter Filter;
+	Filter.PackagePaths.Add(FName(*Root));
+	Filter.bRecursivePaths = true;
+	Filter.ClassPaths.Add(UAnimSequenceBase::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
 	TArray<FAssetData> Found;
-	AR.GetAssetsByPath(FName(*Root), Found, true);
+	AR.GetAssets(Filter, Found);
 	for (const FAssetData& D : Found)
 	{
-		if (!D.IsInstanceOf(UAnimSequenceBase::StaticClass())) continue;
 		Idx.Add(D.AssetName.ToString().ToLower(), D.GetSoftObjectPath());
 	}
 }
@@ -222,21 +227,44 @@ bool UCoHGameRules::VillainSegments(const FCoHKitVillain& V, const FString& Mode
 	return MoveSegments(Model, Moves, Out);
 }
 
+USkeletalMesh* UCoHGameRules::FindSkeletalMeshIn(const FString& Folder) const
+{
+	if (const FSoftObjectPath* Cached = MeshIndex.Find(Folder))
+	{
+		return Cached->IsValid() ? Cast<USkeletalMesh>(Cached->TryLoad()) : nullptr;
+	}
+	IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	FARFilter Filter;
+	Filter.PackagePaths.Add(FName(*Folder));
+	Filter.bRecursivePaths = true;
+	Filter.ClassPaths.Add(USkeletalMesh::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
+	TArray<FAssetData> Found;
+	AR.GetAssets(Filter, Found);
+	const FSoftObjectPath ResultPath = Found.Num() > 0 ? Found[0].GetSoftObjectPath() : FSoftObjectPath();
+	MeshIndex.Add(Folder, ResultPath);
+	return ResultPath.IsValid() ? Cast<USkeletalMesh>(ResultPath.TryLoad()) : nullptr;
+}
+
 USkeletalMesh* UCoHGameRules::PresetMesh(const FString& Preset, FString& OutBody) const
 {
-	IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	const FString Key = Preset.ToLower();
+	if (const TPair<FString, FSoftObjectPath>* Cached = PresetMeshCache.Find(Key))
+	{
+		OutBody = Cached->Key;
+		return Cached->Value.IsValid() ? Cast<USkeletalMesh>(Cached->Value.TryLoad()) : nullptr;
+	}
 	static const TCHAR* Bodies[] = { TEXT("male"), TEXT("fem"), TEXT("huge") };
 	for (const TCHAR* Body : Bodies)
 	{
-		TArray<FAssetData> Found;
-		AR.GetAssetsByPath(FName(*(PresetRoot / Body / Preset)), Found, true);
-		for (const FAssetData& D : Found)
-			if (D.IsInstanceOf(USkeletalMesh::StaticClass()))
-			{
-				OutBody = Body;
-				return Cast<USkeletalMesh>(D.GetAsset());
-			}
+		if (USkeletalMesh* Mesh = FindSkeletalMeshIn(PresetRoot / Body / Preset))
+		{
+			OutBody = Body;
+			PresetMeshCache.Add(Key, TPair<FString, FSoftObjectPath>(OutBody, FSoftObjectPath(Mesh)));
+			return Mesh;
+		}
 	}
+	PresetMeshCache.Add(Key, TPair<FString, FSoftObjectPath>(FString(), FSoftObjectPath()));
 	return nullptr;
 }
 
@@ -582,6 +610,7 @@ bool UCoHGameRules::HeroFromJson(const FString& Text, FCoHHeroRecord& H) const
 			K.Tint = Col(TEXT("tint")); K.Tint2 = Col(TEXT("tint2"));
 			K.Theme = (int32)N(LO, TEXT("theme"), -1);
 			K.Clip = S(LO, TEXT("clip"));
+			K.bMirror = B(LO, TEXT("mirror"));
 			const TSharedPtr<FJsonObject>* Pt;
 			if (LO->TryGetObjectField(TEXT("point"), Pt))
 			{
@@ -600,6 +629,9 @@ bool UCoHGameRules::HeroFromJson(const FString& Text, FCoHHeroRecord& H) const
 	const TSharedPtr<FJsonObject>* BadgeObj;
 	if (O->TryGetObjectField(TEXT("badges"), BadgeObj))
 		FJsonObjectConverter::JsonObjectToUStruct((*BadgeObj).ToSharedRef(), &H.Badges, 0, 0);
+	const TSharedPtr<FJsonObject>* CostumeObj;
+	if (O->TryGetObjectField(TEXT("costume"), CostumeObj))
+		FJsonObjectConverter::JsonObjectToUStruct((*CostumeObj).ToSharedRef(), &H.Costume, 0, 0);
 	return true;
 }
 
@@ -655,6 +687,7 @@ FString UCoHGameRules::HeroToJson(const FCoHHeroRecord& H) const
 		LO->SetArrayField(TEXT("tint"), Col(K.Tint)); LO->SetArrayField(TEXT("tint2"), Col(K.Tint2));
 		LO->SetNumberField(TEXT("theme"), K.Theme);
 		if (!K.Clip.IsEmpty()) LO->SetStringField(TEXT("clip"), K.Clip);
+		if (K.bMirror) LO->SetBoolField(TEXT("mirror"), true);
 		if (K.bPoint)
 		{
 			TSharedRef<FJsonObject> Pt = MakeShared<FJsonObject>();
@@ -668,6 +701,8 @@ FString UCoHGameRules::HeroToJson(const FCoHHeroRecord& H) const
 	if (TSharedPtr<FJsonObject> Story = FJsonObjectConverter::UStructToJsonObject(H.Story)) O->SetObjectField(TEXT("story"), Story);
 	if (TSharedPtr<FJsonObject> Boosts = FJsonObjectConverter::UStructToJsonObject(H.Boosts)) O->SetObjectField(TEXT("enhancements"), Boosts);
 	if (TSharedPtr<FJsonObject> BadgeObj = FJsonObjectConverter::UStructToJsonObject(H.Badges)) O->SetObjectField(TEXT("badges"), BadgeObj);
+	if (H.Costume.bEnabled || H.Costume.Gear.Num() > 0)
+		if (TSharedPtr<FJsonObject> CostumeObj = FJsonObjectConverter::UStructToJsonObject(H.Costume)) O->SetObjectField(TEXT("costume"), CostumeObj);
 	if (H.Picks.Num() < SchedPicks.Num()) O->SetNumberField(TEXT("next_pick_level"), PickLevel(H.Picks.Num()));
 	FString Text;
 	const TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Text);
@@ -1062,13 +1097,512 @@ void UCoHGameRules::LoadZoneEncounters(const FString& Dir)
 
 const TArray<FCoHEncounter>& UCoHGameRules::EncountersAt(const UWorld* World, const FVector& Pos) const
 {
-	// zone-local maps (a zone played on its own) keep the global list; the one-world map picks by position
-	if (World && ZoneRects.Num() && World->GetMapName().Contains(TEXT("ParagonCity")))
+	if (!World) return Encounters;
+	const FString MapName = World->GetMapName();
+	if (ZoneRects.Num() && MapName.Contains(TEXT("ParagonCity")))
+	{
 		for (const auto& R : ZoneRects)
 			if (R.Value.IsInside(FVector2D(Pos.X, Pos.Y)))
 			{
 				if (const TArray<FCoHEncounter>* Found = ZoneEncounters.Find(R.Key)) if (Found->Num()) return *Found;
 				break;
 			}
+	}
+	else if (ZoneEncounters.Num())
+	{
+		// Standalone zone maps use their own authentic CoH encounter table!
+		struct FMapZone { const TCHAR* Key; const TCHAR* ZoneId; };
+		static const FMapZone Table[] = {
+			{ TEXT("GalaxyCity"),       TEXT("city_01_03") },
+			{ TEXT("KingsRow"),         TEXT("city_01_02") },
+			{ TEXT("SteelCanyon"),      TEXT("city_02_01") },
+			{ TEXT("SkywayCity"),       TEXT("city_02_02") },
+			{ TEXT("TalosIsland"),      TEXT("city_03_01") },
+			{ TEXT("IndependencePort"), TEXT("city_03_02") },
+			{ TEXT("FoundersFalls"),    TEXT("city_04_01") },
+			{ TEXT("Brickstown"),       TEXT("city_04_02") },
+			{ TEXT("PeregrineIsland"),  TEXT("city_05_01") },
+			{ TEXT("PerezPark"),        TEXT("hazard_01_01") },
+			{ TEXT("TheHollows"),       TEXT("hazard_01_02") },
+			{ TEXT("Faultline"),        TEXT("city_02_05") },
+			{ TEXT("Croatoa"),          TEXT("city_03_03") },
+			{ TEXT("Boomtown"),         TEXT("hazard_02_01") },
+			{ TEXT("DarkAstoria"),      TEXT("hazard_03_01") },
+			{ TEXT("CreysFolly"),       TEXT("hazard_03_02") },
+			{ TEXT("Eden"),             TEXT("hazard_04_01") },
+			{ TEXT("RiktiCrashSite"),   TEXT("trial_05_01") },
+			{ TEXT("AtlasPark"),        TEXT("city_01_01") },
+		};
+		for (const FMapZone& E : Table)
+		{
+			if (MapName.Contains(E.Key, ESearchCase::IgnoreCase))
+			{
+				if (const TArray<FCoHEncounter>* Found = ZoneEncounters.Find(E.ZoneId))
+					if (Found->Num()) return *Found;
+				break;
+			}
+		}
+	}
 	return Encounters;
+}
+
+const FCoHClassicCatalog& UCoHGameRules::ClassicCatalog() const
+{
+	if (CachedClassicCatalog.bLoaded) return CachedClassicCatalog;
+	CachedClassicCatalog.bLoaded = true;
+
+	FString Path = FPaths::ProjectContentDir() / TEXT("CoH/Data/costume_catalog.json");
+	if (!FPaths::FileExists(Path))
+	{
+		const FString Alt = TEXT("C:/Users/rtcru/CoHReborn/out/costume/costume_catalog.json");
+		if (FPaths::FileExists(Alt)) Path = Alt;
+	}
+
+	TSharedPtr<FJsonValue> Root;
+	if (!ReadJson(Path, Root) || !Root.IsValid() || !Root->AsObject().IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("CoH classic catalog: failed to load %s"), *Path);
+		return CachedClassicCatalog;
+	}
+	const TSharedPtr<FJsonObject> RO = Root->AsObject();
+
+	auto ReadPalette = [](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Field, TArray<FLinearColor>& Out)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		if (!Obj->TryGetArrayField(Field, Arr)) return;
+		for (const TSharedPtr<FJsonValue>& V : *Arr)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* RGB = nullptr;
+			if (V.IsValid() && V->TryGetArray(RGB) && RGB->Num() >= 3)
+			{
+				const uint8 R = (uint8)FMath::Clamp((int32)(*RGB)[0]->AsNumber(), 0, 255);
+				const uint8 G = (uint8)FMath::Clamp((int32)(*RGB)[1]->AsNumber(), 0, 255);
+				const uint8 B = (uint8)FMath::Clamp((int32)(*RGB)[2]->AsNumber(), 0, 255);
+				Out.Add(FLinearColor::FromSRGBColor(FColor(R, G, B, 255)));
+			}
+		}
+	};
+	ReadPalette(RO, TEXT("body_palette"), CachedClassicCatalog.BodyPalette);
+	ReadPalette(RO, TEXT("skin_palette"), CachedClassicCatalog.SkinPalette);
+
+	const TSharedPtr<FJsonObject>* PresetsObj = nullptr;
+	TMap<FString, TArray<FCoHClassicBodyPreset>> ParsedPresets;
+	if (RO->TryGetObjectField(TEXT("body_presets"), PresetsObj))
+	{
+		for (const auto& KV : (*PresetsObj)->Values)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+			if (!KV.Value.IsValid() || !KV.Value->TryGetArray(Arr)) continue;
+			TArray<FCoHClassicBodyPreset>& List = ParsedPresets.FindOrAdd(FString(KV.Key).ToLower());
+			for (const TSharedPtr<FJsonValue>& PV : *Arr)
+			{
+				const TSharedPtr<FJsonObject> PO = PV->AsObject();
+				if (!PO.IsValid()) continue;
+				FCoHClassicBodyPreset P;
+				P.Name = S(PO, TEXT("name"));
+				P.Global = (float)N(PO, TEXT("global"));
+				P.Bone = (float)N(PO, TEXT("bone"));
+				P.Head = (float)N(PO, TEXT("head"));
+				P.Chest = (float)N(PO, TEXT("chest"));
+				P.Shoulder = (float)N(PO, TEXT("shoulder"));
+				P.Waist = (float)N(PO, TEXT("waist"));
+				P.Hip = (float)N(PO, TEXT("hip"));
+				P.Leg = (float)N(PO, TEXT("leg"));
+				List.Add(MoveTemp(P));
+			}
+		}
+	}
+
+	static const TCHAR* SlotOrder[] = {
+		TEXT("Head"), TEXT("Hair"), TEXT("EyeDetail"), TEXT("Chest"), TEXT("ChestDetail"),
+		TEXT("Shoulders"), TEXT("Gloves"), TEXT("Belt"), TEXT("Pants"), TEXT("Boots"),
+		TEXT("Cape"), TEXT("Collar")
+	};
+
+	const TSharedPtr<FJsonObject>* BodiesObj = nullptr;
+	if (RO->TryGetObjectField(TEXT("bodies"), BodiesObj))
+	{
+		for (const auto& BKV : (*BodiesObj)->Values)
+		{
+			const TSharedPtr<FJsonObject> BO = BKV.Value->AsObject();
+			if (!BO.IsValid()) continue;
+			FCoHClassicBodyCatalog BC;
+			BC.Body = FString(BKV.Key).ToLower();
+			BC.AnchorMesh = S(BO, TEXT("anchor_mesh"));
+			if (const TArray<FCoHClassicBodyPreset>* PL = ParsedPresets.Find(BC.Body))
+			{
+				BC.Presets = *PL;
+			}
+
+			const TSharedPtr<FJsonObject>* DefObj = nullptr;
+			if (BO->TryGetObjectField(TEXT("defaults"), DefObj))
+			{
+				for (const auto& DKV : (*DefObj)->Values)
+				{
+					const TSharedPtr<FJsonObject> DO = DKV.Value->AsObject();
+					if (!DO.IsValid()) continue;
+					FCoHClassicPart DP;
+					DP.Slot = FString(DKV.Key);
+					DP.GeoId = S(DO, TEXT("geo_id"));
+					DP.PatternId = S(DO, TEXT("pattern_id"));
+					BC.Defaults.Add(FString(DKV.Key), DP);
+				}
+			}
+
+			const TSharedPtr<FJsonObject>* SlotsObj = nullptr;
+			if (BO->TryGetObjectField(TEXT("slots"), SlotsObj))
+			{
+				for (const TCHAR* SlotKey : SlotOrder)
+				{
+					const TSharedPtr<FJsonObject>* SO = nullptr;
+					if (!(*SlotsObj)->TryGetObjectField(SlotKey, SO) || !SO || !(*SO).IsValid()) continue;
+					FCoHClassicSlotDef SlotDef;
+					SlotDef.Name = SlotKey;
+					SlotDef.bOptional = B(*SO, TEXT("optional"));
+					const TArray<TSharedPtr<FJsonValue>>* GeosArr = nullptr;
+					if ((*SO)->TryGetArrayField(TEXT("geometries"), GeosArr))
+					{
+						for (const TSharedPtr<FJsonValue>& GV : *GeosArr)
+						{
+							const TSharedPtr<FJsonObject> GO = GV->AsObject();
+							if (!GO.IsValid()) continue;
+							FCoHClassicGeoDef GD;
+							GD.Id = S(GO, TEXT("id"));
+							GD.Name = S(GO, TEXT("name"));
+							GD.MeshAsset = S(GO, TEXT("ue_mesh"));
+							if (GD.MeshAsset.IsEmpty()) continue;
+							const TArray<TSharedPtr<FJsonValue>>* PatsArr = nullptr;
+							if (GO->TryGetArrayField(TEXT("patterns"), PatsArr))
+							{
+								for (const TSharedPtr<FJsonValue>& PV : *PatsArr)
+								{
+									const TSharedPtr<FJsonObject> PO = PV->AsObject();
+									if (!PO.IsValid()) continue;
+									FCoHClassicPatternDef PD;
+									PD.Id = S(PO, TEXT("id"));
+									PD.Name = S(PO, TEXT("name"));
+									PD.Tex1Asset = S(PO, TEXT("tex1_ue"));
+									PD.Tex2Asset = S(PO, TEXT("tex2_ue"));
+									PD.NormalAsset = S(PO, TEXT("normal_ue"));
+									PD.RoughAsset = S(PO, TEXT("rough_ue"));
+									PD.bUseSkin = B(PO, TEXT("use_skin"));
+									PD.bMasked = B(PO, TEXT("masked"));
+									GD.Patterns.Add(MoveTemp(PD));
+								}
+							}
+							if (GD.Patterns.Num() > 0) SlotDef.Geos.Add(MoveTemp(GD));
+						}
+					}
+					if (SlotDef.Geos.Num() > 0) BC.Slots.Add(MoveTemp(SlotDef));
+				}
+			}
+			CachedClassicCatalog.Bodies.Add(BC.Body, MoveTemp(BC));
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("CoH classic catalog: loaded %d bodies, %d body colors, %d skin colors from %s"),
+		CachedClassicCatalog.Bodies.Num(), CachedClassicCatalog.BodyPalette.Num(), CachedClassicCatalog.SkinPalette.Num(), *Path);
+	return CachedClassicCatalog;
+}
+
+const FCoHClassicPatternDef* UCoHGameRules::FindClassicPattern(
+	const FString& Body, const FString& Slot, const FString& GeoId,
+	const FString& PatternId, const FCoHClassicGeoDef** OutGeo) const
+{
+	if (OutGeo) *OutGeo = nullptr;
+	const FCoHClassicCatalog& Cat = ClassicCatalog();
+	const FCoHClassicBodyCatalog* BC = Cat.Bodies.Find(Body.ToLower());
+	if (!BC) BC = Cat.Bodies.Find(TEXT("male"));
+	if (!BC) return nullptr;
+
+	for (const FCoHClassicSlotDef& SD : BC->Slots)
+	{
+		if (!SD.Name.Equals(Slot, ESearchCase::IgnoreCase)) continue;
+		const FCoHClassicGeoDef* ChosenGeo = nullptr;
+		for (const FCoHClassicGeoDef& GD : SD.Geos)
+		{
+			if (GD.Id.Equals(GeoId, ESearchCase::IgnoreCase)) { ChosenGeo = &GD; break; }
+		}
+		if (!ChosenGeo && SD.Geos.Num() > 0 && !GeoId.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+		{
+			ChosenGeo = &SD.Geos[0];
+		}
+		if (!ChosenGeo) return nullptr;
+		if (OutGeo) *OutGeo = ChosenGeo;
+		for (const FCoHClassicPatternDef& PD : ChosenGeo->Patterns)
+		{
+			if (PD.Id.Equals(PatternId, ESearchCase::IgnoreCase)) return &PD;
+		}
+		return ChosenGeo->Patterns.Num() > 0 ? &ChosenGeo->Patterns[0] : nullptr;
+	}
+	return nullptr;
+}
+
+bool UCoHGameRules::TryGetMatchedSkinToneForHead(const FString &PatternId,
+                                                 const FString &GeoId,
+                                                 FLinearColor &OutSkinTone)
+{
+	// Exact linear full-body SkinTone values calibrated against CHEST_Standard (male/huge)
+	// and SF_CHEST_tights (fem) so bare-skin body parts match each HD head's neck tone seamlessly.
+	struct FHeadSkinEntry { const TCHAR* Key; FLinearColor LinearCol; };
+	static const FHeadSkinEntry PatternTable[] = {
+		{TEXT("HD_Male_Face_Caucasian"),   FLinearColor(0.403f, 0.156f, 0.070f, 1.f)},
+		{TEXT("HD_Male_Face_African"),     FLinearColor(0.132f, 0.038f, 0.020f, 1.f)},
+		{TEXT("HD_Male_Face_Asian"),       FLinearColor(0.342f, 0.128f, 0.057f, 1.f)},
+		{TEXT("HD_Male_Face_Indian"),      FLinearColor(0.294f, 0.097f, 0.030f, 1.f)},
+		{TEXT("HD_Male_Face_Japanese"),    FLinearColor(0.437f, 0.197f, 0.108f, 1.f)},
+		{TEXT("HD_Male_Face_Korean"),      FLinearColor(0.474f, 0.189f, 0.077f, 1.f)},
+		{TEXT("HD_Male_Face_Latin"),       FLinearColor(0.223f, 0.077f, 0.032f, 1.f)},
+		{TEXT("HD_Male_Face_Mongolian"),   FLinearColor(0.325f, 0.112f, 0.048f, 1.f)},
+		{TEXT("HD_Male_Face_Nondescript"), FLinearColor(0.389f, 0.135f, 0.040f, 1.f)},
+		{TEXT("HD_Male_Face_Natural"),     FLinearColor(0.306f, 0.114f, 0.046f, 1.f)},
+		{TEXT("HD_Fem_Face_Caucasian"),    FLinearColor(0.723f, 0.348f, 0.205f, 1.f)},
+		{TEXT("HD_Fem_Face_African"),      FLinearColor(0.269f, 0.101f, 0.020f, 1.f)},
+		{TEXT("HD_Fem_Face_Asian"),        FLinearColor(0.685f, 0.348f, 0.197f, 1.f)},
+		{TEXT("HD_Fem_Face_Indian"),       FLinearColor(0.460f, 0.187f, 0.046f, 1.f)},
+		{TEXT("HD_Fem_Face_Nondescript"),  FLinearColor(0.723f, 0.330f, 0.200f, 1.f)},
+		{TEXT("HD_Fem_Face_Fair"),         FLinearColor(0.788f, 0.401f, 0.244f, 1.f)},
+		{TEXT("HD_Fem_Face_Warm"),         FLinearColor(0.515f, 0.217f, 0.095f, 1.f)},
+	};
+	for (const FHeadSkinEntry& E : PatternTable)
+	{
+		if (PatternId.Equals(E.Key, ESearchCase::IgnoreCase))
+		{
+			OutSkinTone = E.LinearCol;
+			return true;
+		}
+	}
+	// Fallback by Head geometry ID when pattern is empty or default
+	if (GeoId.Equals(TEXT("Head_Male_African"), ESearchCase::IgnoreCase))
+		return TryGetMatchedSkinToneForHead(TEXT("HD_Male_Face_African"), FString(), OutSkinTone);
+	if (GeoId.Equals(TEXT("Head_Male_Asian"), ESearchCase::IgnoreCase))
+		return TryGetMatchedSkinToneForHead(TEXT("HD_Male_Face_Asian"), FString(), OutSkinTone);
+	if (GeoId.Equals(TEXT("Head_Male_Detailed_01"), ESearchCase::IgnoreCase))
+		return TryGetMatchedSkinToneForHead(TEXT("HD_Male_Face_Caucasian"), FString(), OutSkinTone);
+	if (GeoId.Equals(TEXT("Head_Fem_Detailed_02"), ESearchCase::IgnoreCase))
+		return TryGetMatchedSkinToneForHead(TEXT("HD_Fem_Face_Caucasian"), FString(), OutSkinTone);
+	if (GeoId.Equals(TEXT("Head_Fem_Detailed_01"), ESearchCase::IgnoreCase))
+		return TryGetMatchedSkinToneForHead(TEXT("HD_Fem_Face_Fair"), FString(), OutSkinTone);
+	return false;
+}
+
+void UCoHGameRules::PopulateDefaultClassicCostume(FCoHCostume& Cos, const FString& Body) const
+{
+	FString Norm = Body.ToLower();
+	if (Norm != TEXT("fem") && Norm != TEXT("huge")) Norm = TEXT("male");
+	Cos.bEnabled = true;
+	Cos.BaseModel = TEXT("CoHModular");
+	Cos.CoHBody = Norm;
+	Cos.ClassicParts.Reset();
+
+	const FCoHClassicCatalog& Cat = ClassicCatalog();
+	if (const FCoHClassicBodyCatalog* BC = Cat.Bodies.Find(Norm))
+	{
+		for (const FCoHClassicSlotDef& SD : BC->Slots)
+		{
+			if (const FCoHClassicPart* Def = BC->Defaults.Find(SD.Name))
+			{
+				FCoHClassicPart P = *Def;
+				P.Color1 = Cos.PrimaryColor.A > 0.f ? Cos.PrimaryColor : FLinearColor(0.12f, 0.28f, 0.78f, 1.f);
+				P.Color2 = Cos.SecondaryColor.A > 0.f ? Cos.SecondaryColor : FLinearColor(0.90f, 0.72f, 0.15f, 1.f);
+				if (SD.Name.Equals(TEXT("Head"), ESearchCase::IgnoreCase))
+				{
+					FLinearColor Matched;
+					if (TryGetMatchedSkinToneForHead(P.PatternId, P.GeoId, Matched))
+					{
+						Cos.SkinTone = Matched;
+					}
+				}
+				Cos.ClassicParts.Add(MoveTemp(P));
+			}
+		}
+	}
+	if (Cos.SkinTone.A <= 0.f)
+	{
+		Cos.SkinTone = FLinearColor(0.403f, 0.156f, 0.070f, 1.f);
+	}
+}
+
+FString UCoHGameRules::GearFitDefaultsPath()
+{
+	return FPaths::ProjectContentDir() / TEXT("CoH/Data/gear_fit_defaults.json");
+}
+
+FString UCoHGameRules::GearFitModelKey(const FCoHCostume& Cos)
+{
+	const FString Mode = Cos.BaseModel.IsEmpty() ? TEXT("CoHModular") : Cos.BaseModel;
+	if (Mode.Equals(TEXT("CoHModular"), ESearchCase::IgnoreCase))
+	{
+		FString Body = Cos.CoHBody.ToLower();
+		if (Body != TEXT("fem") && Body != TEXT("huge")) Body = TEXT("male");
+		return FString::Printf(TEXT("CoHModular_%s"), *Body);
+	}
+	if (Mode.Equals(TEXT("CustomBody"), ESearchCase::IgnoreCase))
+	{
+		const FString BT = Cos.BodyType.IsEmpty() ? TEXT("Default") : Cos.BodyType;
+		return FString::Printf(TEXT("CustomBody_%s"), *BT);
+	}
+	return Mode;
+}
+
+void UCoHGameRules::EnsureGearFitDefaultsLoaded() const
+{
+	if (bGearFitDefaultsLoaded) return;
+	bGearFitDefaultsLoaded = true;
+	CachedGearFitDefaults.Reset();
+
+	const FString Path = GearFitDefaultsPath();
+	FString JsonStr;
+	if (!FFileHelper::LoadFileToString(JsonStr, *Path)) return;
+
+	TSharedPtr<FJsonObject> Root;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(JsonStr), Root) || !Root.IsValid())
+		return;
+
+	const TSharedPtr<FJsonObject>* ModelsObj = nullptr;
+	if (!Root->TryGetObjectField(TEXT("models"), ModelsObj) || !ModelsObj || !ModelsObj->IsValid())
+		return;
+
+	auto ReadVec = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FVector& Def) -> FVector {
+		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+		if (O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
+			return FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+		return Def;
+	};
+	auto ReadRot = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FRotator& Def) -> FRotator {
+		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+		if (O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
+			return FRotator((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+		return Def;
+	};
+	auto ReadNum = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Key, float Def) -> float {
+		double V = Def;
+		return O->TryGetNumberField(Key, V) ? static_cast<float>(V) : Def;
+	};
+	auto ReadBool = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Key, bool Def) -> bool {
+		bool V = Def;
+		return O->TryGetBoolField(Key, V) ? V : Def;
+	};
+
+	for (const auto& MEntry : (*ModelsObj)->Values)
+	{
+		const TSharedPtr<FJsonObject>* ItemsObj = nullptr;
+		if (!MEntry.Value.IsValid() || !MEntry.Value->TryGetObject(ItemsObj) || !ItemsObj || !ItemsObj->IsValid())
+			continue;
+		TMap<FString, FCoHGearFitDefault>& Bucket = CachedGearFitDefaults.FindOrAdd(FString(MEntry.Key).ToLower());
+		for (const auto& IEntry : (*ItemsObj)->Values)
+		{
+			const TSharedPtr<FJsonObject>* FO = nullptr;
+			if (!IEntry.Value.IsValid() || !IEntry.Value->TryGetObject(FO) || !FO || !FO->IsValid())
+				continue;
+			FCoHGearFitDefault Fit;
+			(*FO)->TryGetStringField(TEXT("bone"), Fit.Bone);
+			Fit.SideMode         = FMath::RoundToInt(ReadNum(*FO, TEXT("side_mode"), 0.f));
+			Fit.Offset           = ReadVec(*FO, TEXT("offset"), FVector::ZeroVector);
+			Fit.Rotation         = ReadRot(*FO, TEXT("rotation"), FRotator::ZeroRotator);
+			Fit.Scale            = ReadVec(*FO, TEXT("scale"), FVector(1.f));
+			Fit.GearInflate      = ReadNum(*FO, TEXT("inflate"), 0.f);
+			Fit.bSimulateCloth   = ReadBool(*FO, TEXT("cloth"), false);
+			Fit.ClothStiffness   = ReadNum(*FO, TEXT("cloth_stiff"), 0.45f);
+			Fit.bHideBodyUnder   = ReadBool(*FO, TEXT("hide_body"), false);
+			Fit.bTuckBodyUnder   = ReadBool(*FO, TEXT("tuck_body"), false);
+			Fit.HideBodyMargin   = ReadNum(*FO, TEXT("hide_margin"), 1.4f);
+			Fit.ConformStrength  = ReadNum(*FO, TEXT("conform"), 0.f);
+			Fit.ConformClearance = ReadNum(*FO, TEXT("clearance"), 0.8f);
+			Fit.FitTopWidth      = ReadNum(*FO, TEXT("fit_top"), 0.f);
+			Fit.FitBottomWidth   = ReadNum(*FO, TEXT("fit_bottom"), 0.f);
+			Fit.FitFrontDepth    = ReadNum(*FO, TEXT("fit_front"), 0.f);
+			Fit.FitBackDepth     = ReadNum(*FO, TEXT("fit_back"), 0.f);
+			Fit.FitWrapCurve     = ReadNum(*FO, TEXT("fit_wrap"), 0.f);
+			Bucket.Add(FString(IEntry.Key).ToLower(), MoveTemp(Fit));
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("CoH: loaded gear fit defaults for %d model(s) from %s"), CachedGearFitDefaults.Num(), *Path);
+}
+
+bool UCoHGameRules::TryGetGearFitDefault(const FString& ModelKey, const FString& ItemId, FCoHGearFitDefault& OutFit) const
+{
+	EnsureGearFitDefaultsLoaded();
+	const FString LowId = ItemId.ToLower();
+	if (const TMap<FString, FCoHGearFitDefault>* Bucket = CachedGearFitDefaults.Find(ModelKey.ToLower()))
+	{
+		if (const FCoHGearFitDefault* Found = Bucket->Find(LowId))
+		{
+			OutFit = *Found;
+			return true;
+		}
+	}
+	if (const TMap<FString, FCoHGearFitDefault>* Global = CachedGearFitDefaults.Find(TEXT("*")))
+	{
+		if (const FCoHGearFitDefault* Found = Global->Find(LowId))
+		{
+			OutFit = *Found;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UCoHGameRules::SaveGearFitDefault(const FString& ModelKey, const FString& ItemId, const FCoHGearFitDefault& Fit) const
+{
+	if (ModelKey.IsEmpty() || ItemId.IsEmpty()) return false;
+	EnsureGearFitDefaultsLoaded();
+	CachedGearFitDefaults.FindOrAdd(ModelKey.ToLower()).Add(ItemId.ToLower(), Fit);
+
+	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetNumberField(TEXT("version"), 1);
+	TSharedRef<FJsonObject> ModelsObj = MakeShared<FJsonObject>();
+
+	TArray<FString> ModelKeys;
+	CachedGearFitDefaults.GetKeys(ModelKeys);
+	ModelKeys.Sort();
+	for (const FString& MK : ModelKeys)
+	{
+		const TMap<FString, FCoHGearFitDefault>& Bucket = CachedGearFitDefaults[MK];
+		TSharedRef<FJsonObject> ItemsObj = MakeShared<FJsonObject>();
+		TArray<FString> ItemKeys;
+		Bucket.GetKeys(ItemKeys);
+		ItemKeys.Sort();
+		for (const FString& IK : ItemKeys)
+		{
+			const FCoHGearFitDefault& D = Bucket[IK];
+			TSharedRef<FJsonObject> FO = MakeShared<FJsonObject>();
+			if (!D.Bone.IsEmpty()) FO->SetStringField(TEXT("bone"), D.Bone);
+			FO->SetNumberField(TEXT("side_mode"), D.SideMode);
+			auto MakeArr3 = [](double A, double B, double C) {
+				TArray<TSharedPtr<FJsonValue>> Arr;
+				Arr.Add(MakeShared<FJsonValueNumber>(A));
+				Arr.Add(MakeShared<FJsonValueNumber>(B));
+				Arr.Add(MakeShared<FJsonValueNumber>(C));
+				return Arr;
+			};
+			FO->SetArrayField(TEXT("offset"), MakeArr3(D.Offset.X, D.Offset.Y, D.Offset.Z));
+			FO->SetArrayField(TEXT("rotation"), MakeArr3(D.Rotation.Pitch, D.Rotation.Yaw, D.Rotation.Roll));
+			FO->SetArrayField(TEXT("scale"), MakeArr3(D.Scale.X, D.Scale.Y, D.Scale.Z));
+			FO->SetNumberField(TEXT("inflate"), D.GearInflate);
+			FO->SetBoolField(TEXT("cloth"), D.bSimulateCloth);
+			FO->SetNumberField(TEXT("cloth_stiff"), D.ClothStiffness);
+			FO->SetBoolField(TEXT("hide_body"), D.bHideBodyUnder);
+			FO->SetBoolField(TEXT("tuck_body"), D.bTuckBodyUnder);
+			FO->SetNumberField(TEXT("hide_margin"), D.HideBodyMargin);
+			FO->SetNumberField(TEXT("conform"), D.ConformStrength);
+			FO->SetNumberField(TEXT("clearance"), D.ConformClearance);
+			FO->SetNumberField(TEXT("fit_top"), D.FitTopWidth);
+			FO->SetNumberField(TEXT("fit_bottom"), D.FitBottomWidth);
+			FO->SetNumberField(TEXT("fit_front"), D.FitFrontDepth);
+			FO->SetNumberField(TEXT("fit_back"), D.FitBackDepth);
+			FO->SetNumberField(TEXT("fit_wrap"), D.FitWrapCurve);
+			ItemsObj->SetObjectField(IK, FO);
+		}
+		ModelsObj->SetObjectField(MK, ItemsObj);
+	}
+	Root->SetObjectField(TEXT("models"), ModelsObj);
+
+	FString OutStr;
+	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutStr);
+	if (!FJsonSerializer::Serialize(Root, Writer)) return false;
+
+	const FString Path = GearFitDefaultsPath();
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+	return FFileHelper::SaveStringToFile(OutStr, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }

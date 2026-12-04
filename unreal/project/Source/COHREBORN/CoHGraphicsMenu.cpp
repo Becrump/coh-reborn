@@ -1,7 +1,10 @@
 #include "CoHGraphicsMenu.h"
+#include "CoHCivilians.h"
+#include "CoHCityLighting.h"
 #include "CoHLifeManager.h"
 #include "CoHPerformance.h"
 #include "CoHHeroCharacter.h"
+#include "CoHUIArt.h"
 #include "Engine/Engine.h"
 #include "Engine/PostProcessVolume.h"
 #include "Materials/MaterialInterface.h"
@@ -87,12 +90,13 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
     if (Panel.IsValid()) { Close(); return; }
     if (!Controller || !GEngine || !GEngine->GameViewport) return;
     Player = Controller;
+    TWeakObjectPtr<UCoHGraphicsMenu> WeakThis(this);
+    TWeakObjectPtr<APlayerController> WeakPC(Controller);
     TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
-    Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 16)
-        [SNew(STextBlock).Text(FText::FromString(TEXT("GRAPHICS & CITY LIFE"))).Font(FCoreStyle::GetDefaultFontStyle("Bold", 22))];
     Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 12)
-        [SNew(STextBlock).Text_Lambda([Controller] {
-            return FText::FromString(FString::Printf(TEXT("%.0f FPS  |  F10 opens settings"), 1.f / FMath::Max(.001f, Controller->GetWorld()->GetDeltaSeconds())));
+        [SNew(STextBlock).Text_Lambda([WeakPC] {
+            const float Dt = (WeakPC.IsValid() && WeakPC->GetWorld()) ? WeakPC->GetWorld()->GetDeltaSeconds() : 0.016f;
+            return FText::FromString(FString::Printf(TEXT("%.0f FPS  |  F10 opens settings"), 1.f / FMath::Max(.001f, Dt)));
         })];
     // which card, how much of its memory the game uses (refreshed once a second)
     Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 12)
@@ -110,10 +114,10 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
     const TCHAR* Names[] = {TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic")};
     for (int32 I = 0; I < 4; ++I)
         Presets->AddSlot().FillWidth(1).Padding(2)
-            [SNew(SButton).Text(FText::FromString(Names[I])).OnClicked_Lambda([this, I] { ApplyQuality(I); return FReply::Handled(); })];
+            [SNew(SButton).Text(FText::FromString(Names[I])).OnClicked_Lambda([WeakThis, I] { if (WeakThis.IsValid()) WeakThis->ApplyQuality(I); return FReply::Handled(); })];
     Presets->AddSlot().FillWidth(1.3f).Padding(2)
         [SNew(SButton).Text(FText::FromString(TEXT("Auto"))).ToolTipText(FText::FromString(TEXT("Measure this PC and pick a preset")))
-            .OnClicked_Lambda([Controller] { UCoHPerformance::AutoDetect(Controller->GetWorld()); return FReply::Handled(); })];
+            .OnClicked_Lambda([WeakPC] { if (WeakPC.IsValid() && WeakPC->GetWorld()) UCoHPerformance::AutoDetect(WeakPC->GetWorld()); return FReply::Handled(); })];
     Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 12)[Presets];
     // street lamps and trees: the two city costs a weaker PC feels first
     Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text_Lambda([] {
@@ -124,7 +128,7 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
     const TCHAR* LampNames[] = {TEXT("Glow"), TEXT("Near"), TEXT("Far"), TEXT("All")};
     for (int32 I = 0; I < 4; ++I)
         LampRow->AddSlot().FillWidth(1).Padding(2)
-            [SNew(SButton).Text(FText::FromString(LampNames[I])).OnClicked_Lambda([Controller, I] { UCoHPerformance::SetLampLevel(Controller->GetWorld(), I); return FReply::Handled(); })];
+            [SNew(SButton).Text(FText::FromString(LampNames[I])).OnClicked_Lambda([WeakPC, I] { if (WeakPC.IsValid() && WeakPC->GetWorld()) UCoHPerformance::SetLampLevel(WeakPC->GetWorld(), I); return FReply::Handled(); })];
     Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 12)[LampRow];
     Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text_Lambda([] {
         const TCHAR* P[] = {TEXT("100 m"), TEXT("200 m"), TEXT("400 m"), TEXT("as placed")};
@@ -134,7 +138,7 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
     const TCHAR* PropNames[] = {TEXT("100 m"), TEXT("200 m"), TEXT("400 m"), TEXT("Max")};
     for (int32 I = 0; I < 4; ++I)
         PropRow->AddSlot().FillWidth(1).Padding(2)
-            [SNew(SButton).Text(FText::FromString(PropNames[I])).OnClicked_Lambda([Controller, I] { UCoHPerformance::SetPropLevel(Controller->GetWorld(), I); return FReply::Handled(); })];
+            [SNew(SButton).Text(FText::FromString(PropNames[I])).OnClicked_Lambda([WeakPC, I] { if (WeakPC.IsValid() && WeakPC->GetWorld()) UCoHPerformance::SetPropLevel(WeakPC->GetWorld(), I); return FReply::Handled(); })];
     Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 12)[PropRow];
     Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text_Lambda([] {
         float N, V, Min, Max;
@@ -152,15 +156,65 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
     const TCHAR* ComicNames[] = {TEXT("Off"), TEXT("Light"), TEXT("Strong"), TEXT("Vibrant")};
     for (int32 I = 0; I < 4; ++I)
         Comic->AddSlot().FillWidth(1).Padding(2)
-            [SNew(SButton).Text(FText::FromString(ComicNames[I])).OnClicked_Lambda([Controller, I] { ApplyComic(Controller, I); return FReply::Handled(); })];
+            [SNew(SButton).Text(FText::FromString(ComicNames[I])).OnClicked_Lambda([WeakPC, I] { if (WeakPC.IsValid()) ApplyComic(WeakPC.Get(), I); return FReply::Handled(); })];
     Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 18)[Comic];
+    // Crowd & Vehicle look: MetaHuman HD (29 presets) + CitySampleVehicles vs Original CoH
+    Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text_Lambda([] {
+        bool bMh = true;
+        GConfig->GetBool(TEXT("CoH.CitySettings"), TEXT("UseMetaHumanCrowds"), bMh, GGameUserSettingsIni);
+        return FText::FromString(FString::Printf(TEXT("Crowds & vehicles: %s"), bMh ? TEXT("MetaHuman HD + CitySample") : TEXT("Original CoH")));
+    })];
+    TSharedRef<SHorizontalBox> CrowdRow = SNew(SHorizontalBox);
+    CrowdRow->AddSlot().FillWidth(1).Padding(2)
+        [SNew(SButton).Text(FText::FromString(TEXT("MetaHuman HD"))).OnClicked_Lambda([WeakPC] {
+            if (WeakPC.IsValid() && WeakPC->GetWorld()) {
+                if (ACoHCivilians* Civ = ACoHCivilians::Get(WeakPC->GetWorld())) Civ->SetMetaHumanMode(true);
+                for (TActorIterator<ACoHLifeManager> It(WeakPC->GetWorld()); It; ++It) It->bUseMetaHumanCrowds = true;
+            }
+            GConfig->SetBool(TEXT("CoH.CitySettings"), TEXT("UseMetaHumanCrowds"), true, GGameUserSettingsIni);
+            return FReply::Handled();
+        })];
+    CrowdRow->AddSlot().FillWidth(1).Padding(2)
+        [SNew(SButton).Text(FText::FromString(TEXT("Original CoH"))).OnClicked_Lambda([WeakPC] {
+            if (WeakPC.IsValid() && WeakPC->GetWorld()) {
+                if (ACoHCivilians* Civ = ACoHCivilians::Get(WeakPC->GetWorld())) Civ->SetMetaHumanMode(false);
+                for (TActorIterator<ACoHLifeManager> It(WeakPC->GetWorld()); It; ++It) It->bUseMetaHumanCrowds = false;
+            }
+            GConfig->SetBool(TEXT("CoH.CitySettings"), TEXT("UseMetaHumanCrowds"), false, GGameUserSettingsIni);
+            return FReply::Handled();
+        })];
+    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 12)[CrowdRow];
+
+    // Time of Day quick selector (Day / Sunset / Night / Auto)
+    Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text_Lambda([WeakPC] {
+        if (WeakPC.IsValid() && WeakPC->GetWorld())
+            if (ACoHDayNightDirector* DN = ACoHDayNightDirector::Get(WeakPC->GetWorld()))
+                return FText::FromString(FString::Printf(TEXT("Time of day: %02d:%02d%s"),
+                    FMath::FloorToInt(DN->CurrentHour), FMath::FloorToInt(FMath::Frac(DN->CurrentHour) * 60.f),
+                    DN->ForcedHour >= 0.f ? TEXT(" (locked)") : TEXT(" (auto)")));
+        return FText::FromString(TEXT("Time of day"));
+    })];
+    TSharedRef<SHorizontalBox> TimeRow = SNew(SHorizontalBox);
+    struct FTimeBtn { const TCHAR* Label; float Hour; };
+    static const FTimeBtn TimeBtns[] = { { TEXT("Auto"), -1.f }, { TEXT("Noon"), 12.f }, { TEXT("Sunset"), 18.5f }, { TEXT("Night"), 22.5f } };
+    for (const FTimeBtn& TB : TimeBtns)
+        TimeRow->AddSlot().FillWidth(1).Padding(2)
+            [SNew(SButton).Text(FText::FromString(TB.Label)).OnClicked_Lambda([WeakPC, H = TB.Hour] {
+                if (WeakPC.IsValid() && WeakPC->GetWorld())
+                    if (ACoHDayNightDirector* DN = ACoHDayNightDirector::Get(WeakPC->GetWorld()))
+                        DN->SetForcedHour(H);
+                return FReply::Handled();
+            })];
+    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 16)[TimeRow];
     Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Civilian density")))];
-    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 18)[SNew(SSlider).Value_Lambda([] { float C = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("CrowdDensity"), C, GGameUserSettingsIni); return C; }).OnValueChanged_Lambda([this](float V) {
-        float T = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("TrafficDensity"), T, GGameUserSettingsIni); ApplyDensity(V, T);
+    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 18)[SNew(SSlider).Value_Lambda([] { float C = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("CrowdDensity"), C, GGameUserSettingsIni); return C; }).OnValueChanged_Lambda([WeakThis](float V) {
+        if (!WeakThis.IsValid()) return;
+        float T = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("TrafficDensity"), T, GGameUserSettingsIni); WeakThis->ApplyDensity(V, T);
     })];
     Rows->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Traffic density")))];
-    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 18)[SNew(SSlider).Value_Lambda([] { float T = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("TrafficDensity"), T, GGameUserSettingsIni); return T; }).OnValueChanged_Lambda([this](float V) {
-        float C = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("CrowdDensity"), C, GGameUserSettingsIni); ApplyDensity(C, V);
+    Rows->AddSlot().AutoHeight().Padding(0, 6, 0, 18)[SNew(SSlider).Value_Lambda([] { float T = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("TrafficDensity"), T, GGameUserSettingsIni); return T; }).OnValueChanged_Lambda([WeakThis](float V) {
+        if (!WeakThis.IsValid()) return;
+        float C = 1.f; GConfig->GetFloat(TEXT("CoH.CitySettings"), TEXT("CrowdDensity"), C, GGameUserSettingsIni); WeakThis->ApplyDensity(C, V);
     })];
     Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 12)[SNew(SButton).Text_Lambda([] {
         const float Cap = UGameUserSettings::GetGameUserSettings()->GetFrameRateLimit();
@@ -198,9 +252,14 @@ void UCoHGraphicsMenu::Toggle(APlayerController* Controller)
         .IsChecked_Lambda([] { return UGameUserSettings::GetGameUserSettings()->IsVSyncEnabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
         .OnCheckStateChanged_Lambda([](ECheckBoxState C) { auto* S = UGameUserSettings::GetGameUserSettings(); S->SetVSyncEnabled(C == ECheckBoxState::Checked); S->ApplyNonResolutionSettings(); })
         [SNew(STextBlock).Text(FText::FromString(TEXT("VSync")))]];
-    Rows->AddSlot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Save & return to game"))).OnClicked_Lambda([this] { Close(); return FReply::Handled(); })];
+    Rows->AddSlot().AutoHeight()[SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint(true)).Text(FText::FromString(TEXT("Save & return to game"))).OnClicked_Lambda([WeakThis] { if (WeakThis.IsValid()) WeakThis->Close(); return FReply::Handled(); })];
     Panel = SNew(SOverlay) + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
-        [SNew(SBox).WidthOverride(500).MaxDesiredHeight(660)[SNew(SBorder).Padding(24).BorderBackgroundColor(FLinearColor(.025f,.045f,.065f,.98f))
+        [SNew(SBox).WidthOverride(500).MaxDesiredHeight(660)[SNew(SCoHWindow)
+            .Title(FText::FromString(TEXT("GRAPHICS & CITY LIFE")))
+            .WindowKey(TEXT("Graphics"))
+            .bShowClose(true)
+            .OnClose_Lambda([WeakThis]() { if (WeakThis.IsValid()) WeakThis->Close(); })
+            .ContentPadding(FMargin(16.f, 12.f))
             [SNew(SScrollBox) + SScrollBox::Slot()[Rows]]]];   // scrolls on a 720p screen
     GEngine->GameViewport->AddViewportWidgetContent(Panel.ToSharedRef(), 100);
     Controller->bShowMouseCursor = true;

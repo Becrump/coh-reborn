@@ -11,10 +11,14 @@
 class UAnimSequence;
 
 /** One clip being sampled: which sequence, and where in it (seconds). */
+USTRUCT()
 struct FCoHClipSample
 {
-	// kept alive by UCoHIdleComponent::Clips
-	UAnimSequence* Seq = nullptr;
+	GENERATED_BODY()
+
+	// GC-tracked active clip pointer
+	UPROPERTY()
+	TObjectPtr<UAnimSequence> Seq = nullptr;
 	float Time = 0.f;
 };
 
@@ -53,11 +57,14 @@ public:
 protected:
 	virtual void NativeUpdateAnimation(float DeltaSeconds) override;
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
+	virtual void DestroyAnimInstanceProxy(FAnimInstanceProxy* InProxy) override { delete InProxy; }
 
 private:
 	friend struct FCoHIdleAnimProxy;
 
+	UPROPERTY()
 	FCoHClipSample Cur;
+	UPROPERTY()
 	FCoHClipSample Prev;
 	float Rate = 1.f;
 	float PrevRate = 1.f;

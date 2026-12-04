@@ -16,6 +16,9 @@
 #include "Engine/SkeletalMesh.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Engine/Texture2D.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Widgets/SWeakWidget.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Pawn.h"
@@ -196,13 +199,18 @@ void SCoHHud::Construct(const FArguments& InArgs)
 				}
 			})
 		]
+	];
+
+	// Popup windows live above Chat (Z=22) / Nav (Z=20) / Dialog (Z=25) / Enhancements (Z=26)
+	PopupLayer = SNew(SOverlay)
+		.Visibility(EVisibility::SelfHitTestInvisible)
 		// power browser
 		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
 		[
 			SAssignNew(Browser, SBox).Visibility(EVisibility::Collapsed)[MakeBrowser()]
 		]
-		// customize + preview (left, so the hero stays in view)
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(24, 0, 0, 0)
+		// customize + preview (top-left so it clears Chat, and draggable)
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(24.f, 92.f, 0.f, 0.f)
 		[
 			SAssignNew(Customize, SBox).Visibility(EVisibility::Collapsed)[MakeCustomize()]
 		]
@@ -210,13 +218,23 @@ void SCoHHud::Construct(const FArguments& InArgs)
 		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
 		[
 			SAssignNew(Bench, SBox).Visibility(EVisibility::Collapsed)[MakeBench()]
-		]
-	];
+		];
+	if (GEngine && GEngine->GameViewport)
+	{
+		PopupHost = SNew(SWeakWidget).Visibility(EVisibility::SelfHitTestInvisible).PossiblyNullContent(PopupLayer);
+		GEngine->GameViewport->AddViewportWidgetContent(PopupHost.ToSharedRef(), 28);
+	}
 }
 
 SCoHHud::~SCoHHud()
 {
 	UCoHPowerComponent::OnCombatText.Remove(TextHandle);
+	if (PopupHost.IsValid() && GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(PopupHost.ToSharedRef());
+	}
+	PopupHost.Reset();
+	PopupLayer.Reset();
 }
 
 UCoHPowerComponent* SCoHHud::Me() const
@@ -358,30 +376,29 @@ TSharedRef<SWidget> SCoHHud::MakeBrowser()
 			];
 		}
 	}
-	return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.02f, 0.03f, 0.07f, 0.95f)).Padding(14.f)
+	return SNew(SCoHWindow)
+		.Title(LOCTEXT("PowersWindowTitle", "POWERS"))
+		.WindowKey(TEXT("Powers"))
+		.bShowClose(true)
+		.OnClose_Lambda([this] { ToggleBrowser(); })
 	[
-		SNew(SBox).WidthOverride(1000.f).HeightOverride(620.f)
+		SNew(SBox).WidthOverride(980.f).HeightOverride(590.f)
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.f)
-				[ SAssignNew(BrowserTitle, STextBlock).Font(Font(16, "Bold")).ColorAndOpacity(Gold).Text(LOCTEXT("Title", "Powers: pick a category")) ]
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[ SAssignNew(BrowserTitle, STextBlock).Font(CoHUI::Font(16, true)).ColorAndOpacity(Gold).Text(LOCTEXT("Title", "Powers: pick a category")) ]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0)
 				[
-					SNew(SButton).OnClicked_Lambda([this] { if (UCoHPowerComponent* C = Me()) C->SetTray(SelectedSlot, NAME_None); return FReply::Handled(); })
-					[ SNew(STextBlock).Text(LOCTEXT("Clear", "Clear slot")) ]
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton).OnClicked_Lambda([this] { ToggleBrowser(); return FReply::Handled(); })
-					[ SNew(STextBlock).Text(LOCTEXT("Close", "Close (P)")) ]
+					SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this] { if (UCoHPowerComponent* C = Me()) C->SetTray(SelectedSlot, NAME_None); return FReply::Handled(); })
+					[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("Clear", "Clear slot")) ]
 				]
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 10)
 			[
-				SNew(STextBlock).Font(Font(10)).ColorAndOpacity(FLinearColor(1, 1, 1, 0.75f))
+				SNew(STextBlock).Font(CoHUI::Font(12)).ColorAndOpacity(FLinearColor(0.85f, 0.92f, 1.f, 0.85f))
 				.Text_Lambda([this] { return FText::FromString(FString::Printf(TEXT("Click a power to put it in tray slot %d (click a tray slot to choose another)."), (SelectedSlot + 1) % 10)); })
 			]
 			+ SVerticalBox::Slot().FillHeight(1.f)
@@ -620,90 +637,97 @@ TSharedRef<SWidget> SCoHHud::MakeCustomize()
 		return G;
 	};
 
-	return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.02f, 0.03f, 0.07f, 0.92f)).Padding(12.f)
+	return SNew(SCoHWindow)
+		.Title_Lambda([this]
+		{
+			const UCoHPowerDatabase* DB = UCoHPowerDatabase::Get(Player.Get());
+			const FCoHPowerDef* P = DB ? DB->FindPower(CustomPower) : nullptr;
+			return FText::FromString(P ? P->Display : CustomPower.ToString());
+		})
+		.WindowKey(TEXT("Customize"))
+		.bShowClose(true)
+		.OnClose_Lambda([this] { CloseCustomize(); })
 	[
-		SNew(SBox).WidthOverride(310.f)
+		SNew(SBox).WidthOverride(320.f).MaxDesiredHeight(540.f)
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()
+			+ SVerticalBox::Slot().FillHeight(1.f)
 			[
-				SNew(STextBlock).Font(Font(14, "Bold")).ColorAndOpacity(Gold)
-				.Text_Lambda([this]
-				{
-					const UCoHPowerDatabase* DB = UCoHPowerDatabase::Get(Player.Get());
-					const FCoHPowerDef* P = DB ? DB->FindPower(CustomPower) : nullptr;
-					return FText::FromString(P ? P->Display : CustomPower.ToString());
-				})
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 8)
-			[ SNew(STextBlock).Font(Font(9)).ColorAndOpacity(FLinearColor(1, 1, 1, 0.7f)).Text(LOCTEXT("CustomHelp", "Make the power yours. It plays again as you change it.")) ]
-			+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(Font(10, "Bold")).Text(LOCTEXT("CastFrom", "Cast from")) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 4)[Emitters]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
-			[
-				SNew(SButton).HAlign(HAlign_Center)
-				.ButtonColorAndOpacity_Lambda([this, Style] { const FCoHPowerStyle* S = Style(); return bPicking ? Gold : (S && S->bCustomPoint ? FLinearColor(0.5f, 1.f, 0.9f) : FLinearColor(0.6f, 0.65f, 0.8f)); })
-				.OnClicked_Lambda([this] { bPicking = !bPicking; return FReply::Handled(); })
+				SNew(SScrollBox)
+				+ SScrollBox::Slot()
 				[
-					SNew(STextBlock).Font(Font(9))
-					.Text_Lambda([this, Style]
-					{
-						const FCoHPowerStyle* S = Style();
-						if (bPicking) return FText::FromString(TEXT("Click a spot on your hero..."));
-						return FText::FromString(S && S->bCustomPoint ? FString::Printf(TEXT("Your point: %s (click to change)"), *S->PointBone.ToString()) : FString(TEXT("Pick any point on your hero")));
-					})
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+					[ SNew(STextBlock).Font(CoHUI::Font(11)).ColorAndOpacity(FLinearColor(0.85f, 0.92f, 1.f, 0.85f)).AutoWrapText(true).Text(LOCTEXT("CustomHelp", "Make the power yours. It plays again as you change it.")) ]
+					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(Gold).Text(LOCTEXT("CastFrom", "Cast from")) ]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 4)[Emitters]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+					[
+						SNew(SButton).HAlign(HAlign_Center)
+						.ButtonColorAndOpacity_Lambda([this, Style] { const FCoHPowerStyle* S = Style(); return bPicking ? Gold : (S && S->bCustomPoint ? FLinearColor(0.25f, 0.7f, 0.7f) : CoHUI::ButtonTint()); })
+						.OnClicked_Lambda([this] { bPicking = !bPicking; return FReply::Handled(); })
+						[
+							SNew(STextBlock).Font(CoHUI::Font(11, true)).ColorAndOpacity(FLinearColor::White)
+							.Text_Lambda([this, Style]
+							{
+								const FCoHPowerStyle* S = Style();
+								if (bPicking) return FText::FromString(TEXT("Click a spot on your hero..."));
+								return FText::FromString(S && S->bCustomPoint ? FString::Printf(TEXT("Your point: %s (click to change)"), *S->PointBone.ToString()) : FString(TEXT("Pick any point on your hero")));
+							})
+						]
+					]
+					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(Gold).Text(LOCTEXT("Theme", "Style")) ]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 8)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this, Style, Preview]
+							{
+								UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
+								const int32 N = L ? L->ThemeNames(CustomPower).Num() : 0;
+								if (FCoHPowerStyle* S = Style()) { if (N) S->Theme = S->Theme <= -1 ? N - 1 : S->Theme - 1; }
+								Preview(); return FReply::Handled();
+							})[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(FText::FromString(TEXT("<"))) ]
+						]
+						+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Center)
+						[
+							SNew(STextBlock).Font(CoHUI::Font(12)).ColorAndOpacity(FLinearColor::White)
+							.Text_Lambda([this, Style]
+							{
+								UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
+								const TArray<FString> Names = L ? L->ThemeNames(CustomPower) : TArray<FString>();
+								const FCoHPowerStyle* S = Style();
+								if (!Names.Num()) return FText::FromString(TEXT("Original only"));
+								return FText::FromString(S && Names.IsValidIndex(S->Theme) ? Names[S->Theme] : FString(TEXT("Original")));
+							})
+						]
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this, Style, Preview]
+							{
+								UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
+								const int32 N = L ? L->ThemeNames(CustomPower).Num() : 0;
+								if (FCoHPowerStyle* S = Style()) { if (N) S->Theme = S->Theme + 1 >= N ? -1 : S->Theme + 1; }
+								Preview(); return FReply::Handled();
+							})[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(FText::FromString(TEXT(">"))) ]
+						]
+					]
+					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(Gold).Text(LOCTEXT("Primary", "Primary colour")) ]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 8)[Swatches(false)]
+					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(Gold).Text(LOCTEXT("Secondary", "Secondary colour")) ]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 6)[Swatches(true)]
 				]
 			]
-			+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(Font(10, "Bold")).Text(LOCTEXT("Theme", "Style")) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 8)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton).OnClicked_Lambda([this, Style, Preview]
-					{
-						UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
-						const int32 N = L ? L->ThemeNames(CustomPower).Num() : 0;
-						if (FCoHPowerStyle* S = Style()) { if (N) S->Theme = S->Theme <= -1 ? N - 1 : S->Theme - 1; }
-						Preview(); return FReply::Handled();
-					})[ SNew(STextBlock).Text(FText::FromString(TEXT("<"))) ]
-				]
-				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Center)
-				[
-					SNew(STextBlock).Font(Font(10))
-					.Text_Lambda([this, Style]
-					{
-						UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
-						const TArray<FString> Names = L ? L->ThemeNames(CustomPower) : TArray<FString>();
-						const FCoHPowerStyle* S = Style();
-						if (!Names.Num()) return FText::FromString(TEXT("Original only"));
-						return FText::FromString(S && Names.IsValidIndex(S->Theme) ? Names[S->Theme] : FString(TEXT("Original")));
-					})
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton).OnClicked_Lambda([this, Style, Preview]
-					{
-						UCoHFxLibrary* L = UCoHFxLibrary::Get(Player.Get());
-						const int32 N = L ? L->ThemeNames(CustomPower).Num() : 0;
-						if (FCoHPowerStyle* S = Style()) { if (N) S->Theme = S->Theme + 1 >= N ? -1 : S->Theme + 1; }
-						Preview(); return FReply::Handled();
-					})[ SNew(STextBlock).Text(FText::FromString(TEXT(">"))) ]
-				]
-			]
-			+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(Font(10, "Bold")).Text(LOCTEXT("Primary", "Primary colour")) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 8)[Swatches(false)]
-			+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(Font(10, "Bold")).Text(LOCTEXT("Secondary", "Secondary colour")) ]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 10)[Swatches(true)]
-			+ SVerticalBox::Slot().AutoHeight()
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4, 0)
-				[ SNew(SButton).HAlign(HAlign_Center).OnClicked_Lambda([Preview] { Preview(); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("PreviewBtn", "Preview")) ] ]
+				[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).HAlign(HAlign_Center).OnClicked_Lambda([Preview] { Preview(); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("PreviewBtn", "Preview")) ] ]
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4, 0)
-				[ SNew(SButton).HAlign(HAlign_Center).OnClicked_Lambda([this, Preview] { if (UCoHPowerComponent* C = Me()) C->ResetPowerLook(CustomPower); Preview(); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("Original", "Original")) ] ]
+				[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).HAlign(HAlign_Center).OnClicked_Lambda([this, Preview] { if (UCoHPowerComponent* C = Me()) C->ResetPowerLook(CustomPower); Preview(); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("Original", "Original")) ] ]
 				+ SHorizontalBox::Slot().FillWidth(1.f)
-				[ SNew(SButton).HAlign(HAlign_Center).OnClicked_Lambda([this] { CloseCustomize(); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("DoneBtn", "Done")) ] ]
+				[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint(true)).HAlign(HAlign_Center).OnClicked_Lambda([this] { CloseCustomize(); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("DoneBtn", "Done")) ] ]
 			]
 		]
 	];
@@ -801,20 +825,16 @@ TSharedRef<SWidget> SCoHHud::MakeBench()
 			Rel, FMath::RoundToInt(Rel * Fps), bNotify ? TEXT("from its CoHRelease notify") : TEXT("default 45%, add a CoHRelease notify to set it"),
 			(SelectedSlot + 1) % 10, P.IsNone() ? TEXT("empty") : *P.ToString(), *ACoHPowerFX::SocketFor(E).ToString()));
 	};
-	return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.02f, 0.03f, 0.07f, 0.95f)).Padding(14.f)
+	return SNew(SCoHWindow)
+		.Title(LOCTEXT("BenchTitle", "ANIMATION TEST BENCH"))
+		.WindowKey(TEXT("Bench"))
+		.bShowClose(true)
+		.OnClose_Lambda([this] { ToggleBench(); })
 	[
-		SNew(SBox).WidthOverride(900.f).HeightOverride(600.f)
+		SNew(SBox).WidthOverride(880.f).HeightOverride(580.f)
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.f)
-				[ SNew(STextBlock).Font(Font(16, "Bold")).ColorAndOpacity(Gold).Text(LOCTEXT("BenchTitle", "Animation test bench")) ]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[ SNew(SButton).OnClicked_Lambda([this] { ToggleBench(); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("BenchClose", "Close (F8)")) ] ]
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 6)
 			[
 				SNew(SEditableTextBox).HintText(LOCTEXT("BenchFilter", "Filter clips by name (attack, idle, taunt...)"))
 				.OnTextChanged_Lambda([this](const FText& T) { ClipFilter = T.ToString(); FillBench(); })
@@ -826,19 +846,19 @@ TSharedRef<SWidget> SCoHHud::MakeBench()
 				+ SHorizontalBox::Slot().FillWidth(0.5f)
 				[
 					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(Font(11)).AutoWrapText(true).Text_Lambda(Info) ]
+					+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Font(CoHUI::Font(13)).AutoWrapText(true).Text_Lambda(Info) ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 4)
-					[ SNew(SButton).OnClicked_Lambda([this] { if (auto* H = Cast<ACoHHeroCharacter>(Player.IsValid() ? Player->GetPawn() : nullptr)) H->PreviewAnimation(SelectedClip.ToString()); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("BenchPlay", "Play again")) ] ]
+					[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this] { if (auto* H = Cast<ACoHHeroCharacter>(Player.IsValid() ? Player->GetPawn() : nullptr)) H->PreviewAnimation(SelectedClip.ToString()); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("BenchPlay", "Play again")) ] ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
-					[ SNew(SButton).OnClicked_Lambda([this] { AssignClip(TEXT("Inherent.Inherent.Brawl")); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("BenchBrawl", "Use for Brawl")) ] ]
+					[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this] { AssignClip(TEXT("Inherent.Inherent.Brawl")); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("BenchBrawl", "Use for Brawl")) ] ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
-					[ SNew(SButton).OnClicked_Lambda([this] { AssignClip(TEXT("Blaster_Ranged.Fire_Blast.Flares")); return FReply::Handled(); })[ SNew(STextBlock).Text(LOCTEXT("BenchFlares", "Use for Flares")) ] ]
+					[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this] { AssignClip(TEXT("Blaster_Ranged.Fire_Blast.Flares")); return FReply::Handled(); })[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("BenchFlares", "Use for Flares")) ] ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
-					[ SNew(SButton).OnClicked_Lambda([this] { AssignClip(SlotPower(SelectedSlot)); return FReply::Handled(); })
-						[ SNew(STextBlock).Text_Lambda([this] { return FText::FromString(FString::Printf(TEXT("Use for tray slot %d's power"), (SelectedSlot + 1) % 10)); }) ] ]
+					[ SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this] { AssignClip(SlotPower(SelectedSlot)); return FReply::Handled(); })
+						[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text_Lambda([this] { return FText::FromString(FString::Printf(TEXT("Use for tray slot %d's power"), (SelectedSlot + 1) % 10)); }) ] ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 					[
-						SNew(SButton).OnClicked_Lambda([this]
+						SNew(SButton).ButtonColorAndOpacity(CoHUI::ButtonTint()).OnClicked_Lambda([this]
 						{
 							// next emitter point for the selected slot's power
 							if (UCoHPowerComponent* C = Me())
@@ -852,10 +872,10 @@ TSharedRef<SWidget> SCoHHud::MakeBench()
 							}
 							return FReply::Handled();
 						})
-						[ SNew(STextBlock).Text(LOCTEXT("BenchSocket", "Next emitter socket for that slot")) ]
+						[ SNew(STextBlock).Font(CoHUI::Font(12, true)).ColorAndOpacity(FLinearColor::White).Text(LOCTEXT("BenchSocket", "Next emitter socket for that slot")) ]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 10)
-					[ SNew(STextBlock).Font(Font(9)).ColorAndOpacity(FLinearColor(1, 1, 1, 0.7f)).AutoWrapText(true)
+					[ SNew(STextBlock).Font(CoHUI::Font(11)).ColorAndOpacity(FLinearColor(0.8f, 0.9f, 1.f, 0.78f)).AutoWrapText(true)
 						.Text(LOCTEXT("BenchHelp", "Click a tray slot to pick which power the buttons change. Gameplay timing always comes from the power: a clip is sped up or slowed to fit its cast time.")) ]
 				]
 			]

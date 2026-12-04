@@ -6,6 +6,8 @@
 #include "Brushes/SlateNoResource.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "CoHFrontend.h"
+#include "CoHGameRules.h"
+#include "CoHPowers.h"
 #include "CoHUIArt.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/FontMeasure.h"
@@ -1381,69 +1383,213 @@ void SCoHLobby::OpenDirectConnect()
 
 void SCoHLobby::OpenNewHero()
 {
-	const TArray<FString> Classes = F.IsValid() ? F->StarterClasses() : TArray<FString>();
-	TSharedRef<SEditableTextBox> Name = HQ::Input(FString(), TEXT("Hero name"));
-	TSharedRef<FString> Pick = MakeShared<FString>(Classes.Num() ? Classes[0] : FString());
-	TSharedRef<FString> Error = MakeShared<FString>();
+	const UCoHPowerDatabase* DB = F.IsValid() ? F->GetGameInstance()->GetSubsystem<UCoHPowerDatabase>() : nullptr;
+	const TArray<FString> StarterFallback = F.IsValid() ? F->StarterClasses() : TArray<FString>();
 
-	TSharedRef<SUniformGridPanel> Grid = SNew(SUniformGridPanel).SlotPadding(FMargin(0, 0, 8, 8));
-	for (int32 i = 0; i < Classes.Num(); ++i)
+	struct FArchItem { FString Id, Display, PrimaryCat, SecondaryCat; };
+	TArray<FArchItem> Archs;
+	if (DB && DB->Archetypes.Num() > 0)
 	{
-		const FString Cls = Classes[i];
-		FCoHHeroCard Tmp;
-		Tmp.Class = Cls;
-		Grid->AddSlot(i % 3, i / 3)
-		[
-			HQ::Selectable(
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+		for (const FCoHClassDef& A : DB->Archetypes)
+		{
+			if (A.Primary.IsEmpty() || A.Secondary.IsEmpty()) continue;
+			FArchItem Item;
+			Item.Id = A.Name;
+			Item.Display = A.Display.IsEmpty() ? A.Name.Replace(TEXT("Class_"), TEXT("")).Replace(TEXT("_"), TEXT(" ")) : A.Display;
+			Item.PrimaryCat = A.Primary;
+			Item.SecondaryCat = A.Secondary;
+			Archs.Add(MoveTemp(Item));
+		}
+	}
+	if (Archs.IsEmpty())
+	{
+		for (const FString& SCls : StarterFallback)
+		{
+			FCoHHeroCard Tmp; Tmp.Class = SCls;
+			Archs.Add({ SCls, Tmp.ArchetypeName(), FString(), FString() });
+		}
+	}
+
+	TSharedRef<SEditableTextBox> Name = HQ::Input(FString(), TEXT("Hero name"));
+	TSharedRef<FString> SelectedBody = MakeShared<FString>(TEXT("male"));
+	TSharedRef<FString> SelectedOrigin = MakeShared<FString>(TEXT("Mutation"));
+	TSharedRef<FString> PickClass = MakeShared<FString>(Archs.Num() ? Archs[0].Id : FString());
+	TSharedRef<FString> PickPrimary = MakeShared<FString>();
+	TSharedRef<FString> PickSecondary = MakeShared<FString>();
+	TSharedRef<FString> Error = MakeShared<FString>();
+	TSharedRef<SVerticalBox> PrimaryBox = SNew(SVerticalBox);
+	TSharedRef<SVerticalBox> SecondaryBox = SNew(SVerticalBox);
+
+	auto MakeBtnStyle = [](TAttribute<bool> Selected, FOnClicked Click, const TSharedRef<SWidget>& Content) -> TSharedRef<SWidget>
+	{
+		return HQ::Selectable(Content, Selected, Click,
+			HQ::Box(HQ::Gold(.16f), HQ::Gold(), 4.f, 1.5f),
+			HQ::Box(HQ::C(0x040c1a, .6f), HQ::Sky(.25f), 4.f, 1.f),
+			HQ::Box(HQ::Blue(.16f), HQ::Sky(.6f), 4.f, 1.f),
+			FMargin(8, 7));
+	};
+
+	auto RebuildPowerSets = [DB, Archs, PickClass, PickPrimary, PickSecondary, PrimaryBox, SecondaryBox, MakeBtnStyle]()
+	{
+		PrimaryBox->ClearChildren();
+		SecondaryBox->ClearChildren();
+		if (!DB || DB->PowerSets.IsEmpty()) return;
+
+		FString PrimCat, SecCat;
+		for (const FArchItem& A : Archs)
+		{
+			if (A.Id == *PickClass) { PrimCat = A.PrimaryCat; SecCat = A.SecondaryCat; break; }
+		}
+
+		auto BuildCat = [&](const FString& Cat, TSharedRef<FString> PickOut, TSharedRef<SVerticalBox> Host)
+		{
+			TArray<TPair<FString, FString>> Matches;
+			for (const FCoHPowerSetDef& PS : DB->PowerSets)
+			{
+				if (!Cat.IsEmpty() && PS.Category.Equals(Cat, ESearchCase::IgnoreCase))
+				{
+					FString Disp = PS.Display;
+					if (Disp.IsEmpty())
+					{
+						int32 Dot = INDEX_NONE;
+						Disp = PS.Id.FindLastChar(TEXT('.'), Dot) ? PS.Id.Mid(Dot + 1) : PS.Id;
+						Disp.ReplaceInline(TEXT("_"), TEXT(" "));
+					}
+					Matches.Add({ PS.Id, Disp });
+				}
+			}
+			Matches.Sort([](const TPair<FString, FString>& A, const TPair<FString, FString>& B) { return A.Value < B.Value; });
+			bool bStillValid = false;
+			for (const auto& M : Matches) if (M.Key == *PickOut) { bStillValid = true; break; }
+			if (!bStillValid) *PickOut = Matches.Num() ? Matches[0].Key : FString();
+
+			TSharedRef<SUniformGridPanel> PGrid = SNew(SUniformGridPanel).SlotPadding(FMargin(0, 0, 6, 6));
+			for (int32 i = 0; i < Matches.Num(); ++i)
+			{
+				const FString SetId = Matches[i].Key;
+				const FString SetDisp = Matches[i].Value;
+				PGrid->AddSlot(i % 3, i / 3)
 				[
-					SNew(SBox).WidthOverride(12).HeightOverride(12)[SNew(SImage).Image(HQ::Box(HQ::ArchetypeColor(Cls), HQ::Clear(), 6.f, 0.f))]
-				]
-				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[HQ::Text(Tmp.ArchetypeName(), HQ::Bold(15), HQ::Ink())],
-				TAttribute<bool>::CreateLambda([Pick, Cls] { return *Pick == Cls; }),
-				FOnClicked::CreateLambda([Pick, Cls] { *Pick = Cls; return FReply::Handled(); }),
-				HQ::Box(HQ::Gold(.14f), HQ::Gold(), 4.f, 1.5f), HQ::Box(HQ::C(0x040c1a, .6f), HQ::Sky(.25f), 4.f, 1.f), HQ::Box(HQ::Blue(.16f), HQ::Sky(.6f), 4.f, 1.f),
-				FMargin(10, 9))
+					MakeBtnStyle(
+						TAttribute<bool>::CreateLambda([PickOut, SetId] { return *PickOut == SetId; }),
+						FOnClicked::CreateLambda([PickOut, SetId] { *PickOut = SetId; return FReply::Handled(); }),
+						HQ::Text(SetDisp, HQ::Body(13), HQ::Ink()))
+				];
+			}
+			Host->AddSlot().AutoHeight()[PGrid];
+		};
+
+		BuildCat(PrimCat, PickPrimary, PrimaryBox);
+		BuildCat(SecCat, PickSecondary, SecondaryBox);
+	};
+
+	RebuildPowerSets();
+
+	// Body type selector
+	struct FBodyBtn { const TCHAR* Id; const TCHAR* Label; };
+	static const FBodyBtn Bodies[] = { {TEXT("male"), TEXT("MALE")}, {TEXT("fem"), TEXT("FEMALE")}, {TEXT("huge"), TEXT("HUGE")} };
+	TSharedRef<SHorizontalBox> BodyRow = SNew(SHorizontalBox);
+	for (int32 i = 0; i < 3; ++i)
+	{
+		const FString BId = Bodies[i].Id;
+		BodyRow->AddSlot().FillWidth(1).Padding(i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0)
+		[
+			MakeBtnStyle(
+				TAttribute<bool>::CreateLambda([SelectedBody, BId] { return *SelectedBody == BId; }),
+				FOnClicked::CreateLambda([SelectedBody, BId] { *SelectedBody = BId; return FReply::Handled(); }),
+				SNew(STextBlock).Text(FText::FromString(Bodies[i].Label)).Font(HQ::Bold(13)).ColorAndOpacity(FSlateColor(HQ::Ink())).Justification(ETextJustify::Center))
 		];
 	}
 
-	auto Create = [this, Name, Pick, Error]()
+	// Origin selector
+	static const TCHAR* Origins[] = { TEXT("Mutation"), TEXT("Science"), TEXT("Technology"), TEXT("Magic"), TEXT("Natural") };
+	TSharedRef<SHorizontalBox> OriginRow = SNew(SHorizontalBox);
+	for (int32 i = 0; i < 5; ++i)
+	{
+		const FString Org = Origins[i];
+		OriginRow->AddSlot().FillWidth(1).Padding(i == 0 ? 0 : 3, 0, i == 4 ? 0 : 3, 0)
+		[
+			MakeBtnStyle(
+				TAttribute<bool>::CreateLambda([SelectedOrigin, Org] { return *SelectedOrigin == Org; }),
+				FOnClicked::CreateLambda([SelectedOrigin, Org] { *SelectedOrigin = Org; return FReply::Handled(); }),
+				SNew(STextBlock).Text(FText::FromString(Org.ToUpper())).Font(HQ::Label(11)).ColorAndOpacity(FSlateColor(HQ::Ink())).Justification(ETextJustify::Center))
+		];
+	}
+
+	TSharedRef<SUniformGridPanel> Grid = SNew(SUniformGridPanel).SlotPadding(FMargin(0, 0, 6, 6));
+	for (int32 i = 0; i < Archs.Num(); ++i)
+	{
+		const FString Cls = Archs[i].Id;
+		const FString Disp = Archs[i].Display;
+		Grid->AddSlot(i % 4, i / 4)
+		[
+			MakeBtnStyle(
+				TAttribute<bool>::CreateLambda([PickClass, Cls] { return *PickClass == Cls; }),
+				FOnClicked::CreateLambda([PickClass, Cls, RebuildPowerSets] { *PickClass = Cls; RebuildPowerSets(); return FReply::Handled(); }),
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+				[
+					SNew(SBox).WidthOverride(10).HeightOverride(10)[SNew(SImage).Image(HQ::Box(HQ::ArchetypeColor(Cls), HQ::Clear(), 5.f, 0.f))]
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[HQ::Text(Disp, HQ::Bold(13), HQ::Ink())])
+		];
+	}
+
+	auto Create = [this, Name, SelectedBody, SelectedOrigin, PickClass, PickPrimary, PickSecondary, Error, DB]()
 	{
 		FString Why;
 		if (!F.IsValid()) return FReply::Handled();
-		if (Pick->IsEmpty()) { *Error = TEXT("No archetype starters found."); return FReply::Handled(); }
-		if (F->CreateHero(Name->GetText().ToString(), *Pick, Why)) CloseModal();
+		if (PickClass->IsEmpty()) { *Error = TEXT("Pick an archetype."); return FReply::Handled(); }
+		bool bOk = false;
+		if (DB && !PickPrimary->IsEmpty() && !PickSecondary->IsEmpty())
+		{
+			bOk = F->CreateHeroCustom(Name->GetText().ToString(), *PickClass, *SelectedOrigin, *PickPrimary, *PickSecondary, *SelectedBody, Why);
+		}
+		else
+		{
+			bOk = F->CreateHero(Name->GetText().ToString(), *PickClass, Why);
+		}
+		if (bOk) CloseModal();
 		else *Error = Why;
 		return FReply::Handled();
 	};
 
-	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)[HQ::Field(TEXT("NAME"), Name)];
-	if (Classes.Num())
-		Body->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("ARCHETYPE"), Grid)];
+	TSharedRef<SVerticalBox> ScrollContent = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("HERO NAME"), Name)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("BODY TYPE (ORIGINAL COH)"), BodyRow)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("ORIGIN"), OriginRow)];
+	if (Archs.Num())
+		ScrollContent->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("ARCHETYPE"), Grid)];
 	else
-		Body->AddSlot().AutoHeight().Padding(0, 0, 0, 10)
+		ScrollContent->AddSlot().AutoHeight().Padding(0, 0, 0, 10)
 		[
-			SNew(STextBlock).Font(HQ::Body(15)).ColorAndOpacity(FSlateColor(HQ::Muted())).AutoWrapText(true)
-			.Text(FText::FromString(TEXT("No archetype starters in the rules folder yet. Make them with tools/rules/coh_build.py starters (docs/hero-build.md).")))
+			SNew(STextBlock).Font(HQ::Body(14)).ColorAndOpacity(FSlateColor(HQ::Muted())).AutoWrapText(true)
+			.Text(FText::FromString(TEXT("No archetypes found in the rules folder yet.")))
 		];
-	Body->AddSlot().AutoHeight().Padding(0, 0, 0, 8)
-	[
-		HQ::Text(TEXT("Starts at level 1 with the archetype's classic sets. Power picks come with leveling."), HQ::Body(14), HQ::Dim())
-	];
-	Body->AddSlot().AutoHeight().Padding(0, 0, 0, 12)
-	[
-		SNew(STextBlock).Font(HQ::Body(15)).ColorAndOpacity(FSlateColor(HQ::Red())).Text_Lambda([Error] { return FText::FromString(*Error); })
-	];
-	Body->AddSlot().AutoHeight()
-	[
-		ModalButtons(
-			HQ::Button(TEXT("CANCEL"), HQ::EBtn::Secondary, FOnClicked::CreateLambda([this] { CloseModal(); return FReply::Handled(); }), true, 13.f),
-			HQ::Button(TEXT("CREATE"), HQ::EBtn::Primary, FOnClicked::CreateLambda(Create), true, 15.f))
-	];
-	ModalHost->SetWidthOverride(640.f);
-	OpenModal(ModalFrame(TEXT("HERO ROSTER"), FText::FromString(TEXT("New hero")), Body, true));
+	ScrollContent->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("PRIMARY POWERSET"), PrimaryBox)];
+	ScrollContent->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[HQ::Field(TEXT("SECONDARY POWERSET"), SecondaryBox)];
+
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().FillHeight(1).MaxHeight(540.f)
+		[
+			SNew(SScrollBox) + SScrollBox::Slot()[ScrollContent]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 6)
+		[
+			HQ::Text(TEXT("Starts at level 1 with Original CoH modular costume — customize every slot & slider right in the Tailor tab."), HQ::Body(13), HQ::Dim())
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+		[
+			SNew(STextBlock).Font(HQ::Body(14)).ColorAndOpacity(FSlateColor(HQ::Red())).Text_Lambda([Error] { return FText::FromString(*Error); })
+		]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			ModalButtons(
+				HQ::Button(TEXT("CANCEL"), HQ::EBtn::Secondary, FOnClicked::CreateLambda([this] { CloseModal(); return FReply::Handled(); }), true, 13.f),
+				HQ::Button(TEXT("CREATE HERO"), HQ::EBtn::Primary, FOnClicked::CreateLambda(Create), true, 15.f))
+		];
+	ModalHost->SetWidthOverride(780.f);
+	OpenModal(ModalFrame(TEXT("ORIGINAL COH HERO CREATOR"), FText::FromString(TEXT("Create a new hero")), Body, true));
 	FSlateApplication::Get().SetKeyboardFocus(Name);
 }
 

@@ -177,6 +177,8 @@ struct FCoHPowerStyle
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) int32 Animation = -1;   // -1: default for the power type
 	/** A specific clip (any animation on the hero's skeleton); overrides Animation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FSoftObjectPath Clip;
+	/** Mirror the power animation left-to-right at runtime (native Mixamo clips). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bMirror = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FLinearColor Tint = FLinearColor(0, 0, 0, 0); // alpha 0: element colour / the effects' own colours
 	/** The second power colour (alpha 0: the effects' own). Tint is the first. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FLinearColor Tint2 = FLinearColor(0, 0, 0, 0);
@@ -293,7 +295,7 @@ public:
 	/** Host: rebuild the enhanced powers from the hero's slots. */
 	void SetBoosts(const FCoHBoostState& State, const FString& Origin, int32 HeroLevel);
 	float RechargeTotal(FName Power) const;
-	bool IsToggleOn(FName Power) const { return ActiveToggles.Contains(Power); }
+	bool IsToggleOn(FName Power) const;
 	UFUNCTION(BlueprintPure, Category = "CoH|Powers") bool IsDefeated() const { return Health <= 0.f; }
 	/** Reputation (vigilante) / notoriety (hero), 0..1: makes villains break sooner. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "CoH|Powers") float Reputation = 0.f;
@@ -312,6 +314,12 @@ public:
 	float ApplyDamage(float Amount, ECoHDamage Type, AActor* Causer);
 	void Heal(float Amount);
 	void Reset();
+	/** Server: add a timed buff/resistance/debuff directly (used by Nemesis Adaptive Resistances & Phase 2 Enrage). */
+	void AddTimedBuff(const FString& Attrib, const FString& Aspect, float Value, float Duration, FName Source = NAME_None);
+	/** Server: last power activated by this character, and last damage type/causer taken (for Nemesis adaptation & killer tracking). */
+	FName LastPowerUsed;
+	ECoHDamage LastDamageTakenType = ECoHDamage::Smashing;
+	TWeakObjectPtr<AActor> LastDamageCauser;
 	/** Server: max HP / endurance from the class tables at Level, then full. */
 	void InitStats();
 	/** Server: switch class / level (the creator, tests). */
@@ -335,6 +343,7 @@ public:
 
 	UFUNCTION(NetMulticast, Unreliable) void MulticastPlay(FName Power, AActor* TargetActor, FVector_NetQuantize Location, uint8 Hits);
 	UFUNCTION(NetMulticast, Unreliable) void MulticastText(const FString& Text, FLinearColor Colour);
+	UFUNCTION(Client, Unreliable) void ClientText(const FString& Text, FLinearColor Colour);
 	/** Everyone: play a hit reaction on this character. */
 	UFUNCTION(NetMulticast, Unreliable) void MulticastHurt(float Amount);
 
@@ -354,8 +363,11 @@ private:
 	float MezUntil = 0;
 	FString Mez;
 	float NextToggleTick = 0;
+	/** next scheduled pulse time per active toggle (keyed by Power Id) */
+	TMap<FName, float> NextTogglePulse;
 	/** auto powers with a long period (10 s resistances, pet patches): when they pulse next */
 	TMap<FName, float> NextAutoPulse;
+	TMap<FName, double> LastAutoFxTime;
 	float NextPatchFx = 0.f;     // a pseudo-pet patch (Rain of Fire) shows its effect about once a second
 	/** kEntCreate mods of a power: its pets appear (CoHCombat.h ACoHCombatEnemy::SpawnPet) */
 	void SummonPets(const FCoHPowerDef& P, AActor* TargetActor, FVector Location);

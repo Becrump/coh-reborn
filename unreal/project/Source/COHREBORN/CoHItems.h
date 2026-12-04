@@ -108,6 +108,7 @@ public:
 	UCoHEnhancements();
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	void EnsureLocalUI();
 	static UCoHEnhancements* Of(const AActor* A);
 
 	/** Enhancement tray size. */

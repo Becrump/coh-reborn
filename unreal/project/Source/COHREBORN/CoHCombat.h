@@ -2,7 +2,13 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Actor.h"
+#include "CoHPowers.h"
 #include "CoHCombat.generated.h"
+
+UENUM(BlueprintType)
+enum class ECoHPetCommand : uint8 { Follow = 0, Stay = 1, Attack = 2 };
+UENUM(BlueprintType)
+enum class ECoHPetStance : uint8 { Aggressive = 0, Defensive = 1, Passive = 2 };
 class UAnimSequence;
 class USkeletalMesh;
 class AAIController;
@@ -82,6 +88,33 @@ public:
  TWeakObjectPtr<AActor> PetOwner;
  FName PetPower;
  bool bPet = false, bStationaryPet = false;
+ ECoHPetCommand PetCommand = ECoHPetCommand::Follow;
+ ECoHPetStance PetStance = ECoHPetStance::Aggressive;
+ TWeakObjectPtr<APawn> PetCommandTarget;
+ FVector PetStaySpot = FVector::ZeroVector;
+ /** Host: command all active pets owned by Owner. */
+ static void CommandPets(const AActor* Owner, ECoHPetCommand Cmd, ECoHPetStance Stance, bool bChangeCmd, bool bChangeStance, AActor* TargetActor = nullptr);
+
+ // --- Nemesis / Archvillain & Interruptible Escape Routines ---
+ UPROPERTY(ReplicatedUsing=OnRep_Nemesis, BlueprintReadOnly, Category="CoH|Nemesis") bool bIsRival = false;
+ UPROPERTY(ReplicatedUsing=OnRep_Nemesis, BlueprintReadOnly, Category="CoH|Nemesis") bool bIsArchVillain = false;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") bool bInShowdown = false;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") bool bPhase2Triggered = false;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") bool bEscaping = false;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") uint8 EscapeMethodRaw = 0;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") float EscapeProgress = 0.f;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") float EscapeTimeLeft = 0.f;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") int32 RivalStage = 0;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") FString RivalId;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") FString RivalDisplayName;
+ UPROPERTY(Replicated, BlueprintReadOnly, Category="CoH|Nemesis") FString AdaptedDamageName;
+ FString LastHeroPowerHit;
+ ECoHDamage LastHeroDamageType = ECoHDamage::Smashing;
+ UFUNCTION() void OnRep_Nemesis();
+ void ApplyNemesisVisuals();
+ void InterruptEscape(const TCHAR* Reason);
+ /** Server: drop a pawn from target/threat immediately (e.g. when a player activates GM invisibility). */
+ void DropInvisibleTarget(APawn* Who);
  /** Host: call VillainName (an entity def) at At for Owner; Duration < 9000 s ends it. */
  static ACoHCombatEnemy* SpawnPet(AActor* Owner, FName Power, const FString& VillainName, int32 Level, const FVector& At, float Duration);
  /** Host: send home the pets Owner called with Power (all its pets with None). */
@@ -184,6 +217,17 @@ private:
  TWeakObjectPtr<APawn> TauntedBy;
  double TauntUntil = 0, FleeUntil = 0, NextSupportTime = 0;
  bool bFled = false, bBuffed = false;
+ bool bEscapeAttemptedThisFight = false;
+ bool bNemesisVisualsApplied = false;
+ float EscapeDuration = 5.f, EscapeElapsed = 0.f;
+ FVector EscapeOrigin = FVector::ZeroVector;
+ int32 EscapeLeapCount = 0;
+ double NextEscapeLeapAt = 0.0;
+ TWeakObjectPtr<APawn> EscapeHero;
+ TWeakObjectPtr<AActor> EscapeVfxActor;
+ void TryStartEscape(APawn* Hero);
+ bool TickEscape(float Delta, class AAIController* AI);
+ void FinishEscapeSuccess();
  bool CanSee(APawn* Pawn) const;
  void LandAttack();
  UPROPERTY(Transient) TObjectPtr<APawn> Target;
@@ -194,6 +238,9 @@ public:
  UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> HitClip;
  UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> DeathClip;
 private:
+ void FaceTarget(AActor* Who);
+ void FaceMovement();
+ void MoveToward(class AAIController* AI, const FVector& Goal, AActor* GoalActor, float Acceptance, double Now);
  void RecoverRagdoll();
  void PetThink(float Delta, AAIController* AI);
  double NextPetScan = 0;
@@ -204,6 +251,17 @@ private:
  FTimerHandle AttackTimer, ReactionTimer;
  double NextAttackTime = 0;
  double NextPathTime = 0;
+ FVector LastMoveGoal = FVector::ZeroVector;
+ TWeakObjectPtr<AActor> LastMoveActor;
+ bool bMoveUsedStraightLine = false;
+ FVector ProgressCheckPos = FVector::ZeroVector;
+ double ProgressCheckTime = 0.0;
+ double SideStepUntil = 0.0;
+ FVector SideStepGoal = FVector::ZeroVector;
+ double BackoffUntil = 0.0;
+ double NextBackoffAllowed = 0.0;
+ TWeakObjectPtr<UAnimSequence> LastSingleClip;
+ bool bLastSingleLoop = false;
 };
 /** Activates a bounded number of nearby candidates; never runs thousands of combat pawns. */
 UCLASS()

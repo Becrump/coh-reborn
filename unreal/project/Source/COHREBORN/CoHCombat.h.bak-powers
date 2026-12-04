@@ -1,0 +1,74 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/Actor.h"
+#include "CoHCombat.generated.h"
+class UAnimSequence;
+class USkeletalMesh;
+class AAIController;
+UENUM(BlueprintType)
+enum class ECoHEnemyState : uint8 { Idle, Chase, Attack, Hit, ReturnHome, Dead };
+/** Runtime combat pawn. Original encounter actors remain editable layout previews. */
+UCLASS()
+class COHREBORN_API ACoHCombatEnemy : public ACharacter
+{
+ GENERATED_BODY()
+public:
+ ACoHCombatEnemy();
+ void InitializeFromPreview(AActor* Preview, const TMap<FString,FString>& Clips);
+ virtual void BeginPlay() override;
+ virtual void Tick(float DeltaSeconds) override;
+ virtual float TakeDamage(float Damage, const FDamageEvent& Event, AController* EventInstigator, AActor* Causer) override;
+ UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="CoH|Combat") ECoHEnemyState State = ECoHEnemyState::Idle;
+ UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="CoH|Combat") float Health = 100.f;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") float AggroRange = 1500.f;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") float LeashRange = 2400.f;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") float AttackRange = 160.f;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") float AttackDamage = 8.f;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") float AttackCooldown = 1.6f;
+ UFUNCTION(BlueprintCallable, Category="CoH|Combat")
+ void LaunchRagdoll(FVector LaunchVelocity);
+ UFUNCTION(BlueprintCallable, Category="CoH|Combat")
+ static bool EnsureRagdollPhysics(USkeletalMesh* BodyMesh);
+ bool IsDead() const { return State == ECoHEnemyState::Dead; }
+ FVector Home;
+private:
+ void SetState(ECoHEnemyState Next);
+ bool CanSee(APawn* Pawn) const;
+ void LandAttack();
+ void FinishReaction();
+ UPROPERTY(Transient) TObjectPtr<APawn> Target;
+public:
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> IdleClip;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> RunClip;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> AttackClip;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> HitClip;
+ UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="CoH|Combat") TObjectPtr<UAnimSequence> DeathClip;
+private:
+ void RecoverRagdoll();
+ bool bRagdoll = false;
+ double RagdollStarted = 0;
+ FTimerHandle RagdollTimer;
+ FTimerHandle AttackTimer, ReactionTimer;
+ double NextAttackTime = 0;
+ double NextPathTime = 0;
+};
+/** Activates a bounded number of nearby candidates; never runs thousands of combat pawns. */
+UCLASS()
+class COHREBORN_API ACoHCombatDirector : public AActor
+{
+ GENERATED_BODY()
+public:
+ ACoHCombatDirector();
+ virtual void BeginPlay() override;
+ virtual void Tick(float DeltaSeconds) override;
+ virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+ UPROPERTY(EditAnywhere, Category="CoH|Combat") float ActivationRadius = 2400.f;
+ UPROPERTY(EditAnywhere, Category="CoH|Combat") int32 MaxActiveEnemies = 16;
+ UPROPERTY(EditAnywhere, Category="CoH|Combat") FString CatalogRelativePath = TEXT("CoH/Data/enemy_combat.json");
+ UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="CoH|Combat") int32 ActiveCount = 0;
+private:
+ TMap<FString,TMap<FString,FString>> Catalog;
+ TMap<TWeakObjectPtr<AActor>,TWeakObjectPtr<ACoHCombatEnemy>> Active;
+ TSet<TWeakObjectPtr<AActor>> Defeated;
+};

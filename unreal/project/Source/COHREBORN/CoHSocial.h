@@ -63,6 +63,7 @@ public:
 	void ToggleChat();
 	/** Host: a line for this hero's chat window. */
 	void Tell(ECoHChat Channel, const FString& From, const FString& Text);
+	void EnsureLocalUI();
 
 	UFUNCTION(Server, Reliable) void ServerSay(ECoHChat Channel, const FString& To, const FString& Text);
 	UFUNCTION(Server, Reliable) void ServerCommand(const FString& Command, const FString& Arg);

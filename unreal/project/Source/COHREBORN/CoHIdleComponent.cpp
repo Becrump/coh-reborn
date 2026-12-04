@@ -1,6 +1,7 @@
 #include "CoHIdleComponent.h"
 
 #include "Animation/AnimSequence.h"
+#include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CoHIdleAnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -132,9 +133,26 @@ void UCoHIdleComponent::FindClips()
 	{
 		Folder = TEXT("/Game/") + Folder;
 	}
-	TArray<FAssetData> Assets;
-	IAssetRegistry& Reg = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
-	Reg.GetAssetsByPath(FName(*Folder), Assets, true);
+	static TMap<FString, TArray<TPair<FString, FSoftObjectPath>>> GCoHIdleClipCache;
+	TArray<TPair<FString, FSoftObjectPath>>* CachedList = GCoHIdleClipCache.Find(Folder);
+	if (!CachedList)
+	{
+		TArray<TPair<FString, FSoftObjectPath>>& Entries = GCoHIdleClipCache.Add(Folder);
+		IAssetRegistry& Reg = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+		FARFilter Filter;
+		Filter.PackagePaths.Add(FName(*Folder));
+		Filter.bRecursivePaths = true;
+		Filter.ClassPaths.Add(UAnimSequence::StaticClass()->GetClassPathName());
+		Filter.bRecursiveClasses = true;
+		TArray<FAssetData> Assets;
+		Reg.GetAssets(Filter, Assets);
+		Entries.Reserve(Assets.Num());
+		for (const FAssetData& A : Assets)
+		{
+			Entries.Emplace(A.AssetName.ToString(), A.GetSoftObjectPath());
+		}
+		CachedList = &Entries;
+	}
 
 	TSet<FName> Wanted;
 	for (const FGraph& G : Graphs)
@@ -152,28 +170,25 @@ void UCoHIdleComponent::FindClips()
 		}
 		// exact name first, then the shortest "<anything>_<Move>"
 		const FString M = Move.ToString();
-		const FAssetData* Best = nullptr;
-		for (const FAssetData& A : Assets)
+		const FSoftObjectPath* Best = nullptr;
+		int32 BestLen = MAX_int32;
+		for (const TPair<FString, FSoftObjectPath>& Entry : *CachedList)
 		{
-			if (!A.IsInstanceOf(UAnimSequence::StaticClass()))
-			{
-				continue;
-			}
-			const FString N = A.AssetName.ToString();
+			const FString& N = Entry.Key;
 			if (N.Equals(M, ESearchCase::IgnoreCase))
 			{
-				Best = &A;
+				Best = &Entry.Value;
 				break;
 			}
-			if (N.EndsWith(TEXT("_") + M, ESearchCase::IgnoreCase) &&
-				(!Best || N.Len() < Best->AssetName.ToString().Len()))
+			if (N.EndsWith(TEXT("_") + M, ESearchCase::IgnoreCase) && N.Len() < BestLen)
 			{
-				Best = &A;
+				Best = &Entry.Value;
+				BestLen = N.Len();
 			}
 		}
 		if (Best)
 		{
-			Clips.Add(Move, Cast<UAnimSequence>(Best->GetAsset()));
+			Clips.Add(Move, Cast<UAnimSequence>(Best->TryLoad()));
 		}
 	}
 }
@@ -344,6 +359,10 @@ int32 UCoHIdleComponent::PickNext(const FState& S)
 
 void UCoHIdleComponent::PlayState(int32 Index, bool bRandomStart)
 {
+	if (!Anim || !Graphs.IsValidIndex(GraphIndex) || !Graphs[GraphIndex].States.IsValidIndex(Index))
+	{
+		return;
+	}
 	const FState& S = Graphs[GraphIndex].States[Index];
 	UAnimSequence* Seq = Clips.FindRef(S.Move);
 	if (!Seq)
@@ -370,7 +389,7 @@ void UCoHIdleComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 			NextLoopStep();
 		}
 	}
-	if (!bIdleActive || !Anim || !Graphs.IsValidIndex(GraphIndex) || !Anim->IsClipFinished())
+	if (!bIdleActive || !Anim || !Graphs.IsValidIndex(GraphIndex) || !Graphs[GraphIndex].States.IsValidIndex(StateIndex) || !Anim->IsClipFinished())
 	{
 		return;
 	}

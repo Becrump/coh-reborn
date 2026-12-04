@@ -13,6 +13,15 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Styling/CoreStyle.h"
+#include "Input/Events.h"
+#include "InputCoreTypes.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Rendering/SlateLayoutTransform.h"
+#include "Rendering/SlateRenderTransform.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCoHUI, Log, All);
 
@@ -173,8 +182,9 @@ void FCoHPainter::Sprite(const FCoHTex* T, float X, float Y, float Z, float XSc,
 
 void FCoHPainter::Rotated(const FCoHTex* T, float X, float Y, float Z, float XSc, float YSc, uint32 Rgba, float Angle)
 {
+	const int32 Before = Items.Num();
 	Sprite(T, X, Y, Z, XSc, YSc, Rgba);
-	if (Items.Num() && Items.Last().Order == Items.Num())
+	if (Items.Num() > Before)
 	{
 		Items.Last().Kind = EKind::Rotated;
 		Items.Last().Angle = Angle;
@@ -372,4 +382,173 @@ int32 FCoHPainter::Flush(const FGeometry& Geometry, FSlateWindowElementList& Out
 	}
 	if (OpenClip != INDEX_NONE) Out.PopClip();
 	return L;
+}
+
+// ---------------------------------------------------------------------------
+// CoHUI helpers & draggable SCoHWindow
+
+namespace CoHUI
+{
+	FSlateFontInfo Font(float PixelSize, bool bBold)
+	{
+		return FCoHUIArt::Get().Font(bBold ? ECoHFont::GameBold : ECoHFont::Game, PixelSize, true);
+	}
+
+	FSlateFontInfo TitleFont(float PixelSize)
+	{
+		return FCoHUIArt::Get().Font(ECoHFont::Title, PixelSize, true);
+	}
+
+	FLinearColor FrameTint() { return CoHColor(0x3399ffff); }
+	FLinearColor TitleTint() { return FLinearColor(0.68f, 0.90f, 1.f, 1.f); }
+	FLinearColor ButtonTint(bool bActive)
+	{
+		return bActive ? FLinearColor(0.22f, 0.58f, 0.95f, 0.95f) : FLinearColor(0.11f, 0.24f, 0.46f, 0.90f);
+	}
+	FLinearColor CloseButtonTint() { return FLinearColor(0.60f, 0.16f, 0.18f, 0.92f); }
+
+	TSharedRef<SWidget> MakeButton(const TAttribute<FText>& Label, FOnClicked OnClicked,
+		TAttribute<FSlateColor> Tint, float FontPx, FMargin Pad)
+	{
+		return SNew(SButton)
+			.ButtonColorAndOpacity(Tint)
+			.ContentPadding(Pad)
+			.OnClicked(OnClicked)
+			[
+				SNew(STextBlock)
+				.Font(Font(FontPx, true))
+				.ColorAndOpacity(FLinearColor::White)
+				.Text(Label)
+			];
+	}
+}
+
+void SCoHWindow::Construct(const FArguments& InArgs)
+{
+	WindowKey = InArgs._WindowKey;
+	bDraggable = InArgs._bDraggable;
+	OnClose = InArgs._OnClose;
+	SetVisibility(EVisibility::Visible);
+	LoadOffset();
+	ApplyTransform();
+
+	TSharedRef<SHorizontalBox> Header = SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(10.f, 0.f, 6.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Font(CoHUI::TitleFont(15.f))
+			.ColorAndOpacity(CoHUI::TitleTint())
+			.Text(InArgs._Title)
+		];
+
+	if (InArgs._bShowClose)
+	{
+		Header->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 6.f, 0.f)
+		[
+			CoHUI::MakeButton(
+				FText::FromString(TEXT("X")),
+				FOnClicked::CreateLambda([this]() { OnClose.ExecuteIfBound(); return FReply::Handled(); }),
+				FSlateColor(CoHUI::CloseButtonTint()),
+				12.f,
+				FMargin(6.f, 1.f))
+		];
+	}
+
+	ChildSlot
+	[
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SBox).HeightOverride(HeaderHeight)[Header]
+		]
+		+ SVerticalBox::Slot().FillHeight(1.f).Padding(InArgs._ContentPadding)
+		[
+			InArgs._Content.Widget
+		]
+	];
+}
+
+int32 SCoHWindow::OnPaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Culling,
+	FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool bParentEnabled) const
+{
+	const FVector2f Sz = FVector2f(Geometry.GetLocalSize());
+	int32 NextLayer = Layer;
+	if (Sz.X > 4.f && Sz.Y > 4.f)
+	{
+		FCoHPainter P;
+		if (FCoHUIArt::Get().IsAvailable())
+		{
+			P.Frame(3, 10, 0.f, 0.f, 0.f, Sz.X, Sz.Y, 1.f, FrameColor, BackColor);
+			P.Box(4.f, 3.f, 1.f, Sz.X - 8.f, HeaderHeight - 4.f, 0x102854cc);
+			P.Box(4.f, HeaderHeight - 1.f, 2.f, Sz.X - 8.f, 1.5f, FrameColor);
+		}
+		else
+		{
+			P.Box(0.f, 0.f, 0.f, Sz.X, Sz.Y, BackColor);
+			P.Box(0.f, 0.f, 1.f, Sz.X, HeaderHeight, 0x102854cc);
+			P.Box(0.f, HeaderHeight - 1.f, 2.f, Sz.X, 1.5f, FrameColor);
+		}
+		NextLayer = P.Flush(Geometry, Out, Layer) + 1;
+	}
+	return SCompoundWidget::OnPaint(Args, Geometry, Culling, Out, NextLayer, Style, bParentEnabled);
+}
+
+FReply SCoHWindow::OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	const FVector2D LocalPos = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition());
+	if (bDraggable && Event.GetEffectingButton() == EKeys::LeftMouseButton && LocalPos.Y <= HeaderHeight + 4.0)
+	{
+		bDragging = true;
+		LastMouseScreen = Event.GetScreenSpacePosition();
+		return FReply::Handled().CaptureMouse(SharedThis(this));
+	}
+	return FReply::Handled();
+}
+
+FReply SCoHWindow::OnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	if (!bDragging || !HasMouseCapture()) return SCompoundWidget::OnMouseMove(Geometry, Event);
+	const float Scale = Geometry.Scale > 0.f ? Geometry.Scale : 1.f;
+	const FVector2D ScreenNow = Event.GetScreenSpacePosition();
+	DragOffset += (ScreenNow - LastMouseScreen) / Scale;
+	DragOffset.X = FMath::Clamp(DragOffset.X, -1400.0, 1400.0);
+	DragOffset.Y = FMath::Clamp(DragOffset.Y, -850.0, 850.0);
+	LastMouseScreen = ScreenNow;
+	ApplyTransform();
+	return FReply::Handled();
+}
+
+FReply SCoHWindow::OnMouseButtonUp(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	if (bDragging)
+	{
+		bDragging = false;
+		SaveOffset();
+		return FReply::Handled().ReleaseMouseCapture();
+	}
+	return FReply::Handled();
+}
+
+void SCoHWindow::ApplyTransform()
+{
+	SetRenderTransform(FSlateRenderTransform(FVector2f(DragOffset)));
+}
+
+void SCoHWindow::LoadOffset()
+{
+	if (WindowKey.IsEmpty() || !GConfig) return;
+	float X = 0.f, Y = 0.f;
+	const FString Section = TEXT("CoH.Windows.") + WindowKey;
+	GConfig->GetFloat(*Section, TEXT("DX"), X, GGameUserSettingsIni);
+	GConfig->GetFloat(*Section, TEXT("DY"), Y, GGameUserSettingsIni);
+	DragOffset = FVector2D(X, Y);
+}
+
+void SCoHWindow::SaveOffset() const
+{
+	if (WindowKey.IsEmpty() || !GConfig) return;
+	const FString Section = TEXT("CoH.Windows.") + WindowKey;
+	GConfig->SetFloat(*Section, TEXT("DX"), (float)DragOffset.X, GGameUserSettingsIni);
+	GConfig->SetFloat(*Section, TEXT("DY"), (float)DragOffset.Y, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
 }

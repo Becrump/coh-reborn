@@ -7,6 +7,7 @@
 #include "CoHHeroProgress.h"
 #include "CoHHeroStage.h"
 #include "CoHPortMapper.h"
+#include "CoHPowers.h"
 #include "HttpModule.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
@@ -97,6 +98,7 @@ void UCoHFrontend::Deinitialize()
 		GEngine->OnTravelFailure().Remove(TravelFailHandle);
 	}
 	HideLobby();
+	CloseLeaveMenu();
 	HostBeacon.Stop();
 	if (bPortsOpen)
 		CoHPortMapper::ClosePorts({CoHLobby::DefaultGamePort, CoHLobby::DefaultGamePort + CoHLobby::BeaconOffset});
@@ -451,6 +453,7 @@ void UCoHFrontend::RefreshNow()
 // ------------------------------------------------------------------ play
 void UCoHFrontend::OpenAddress(const FString& Address, int32 Port, const FString& Password, const FString& DisplayName)
 {
+	SaveStageCostume();
 	UWorld* World = GetGameInstance()->GetWorld();
 	if (!World) return;
 	FString Options;
@@ -506,6 +509,7 @@ void UCoHFrontend::CancelJoin()
 
 void UCoHFrontend::Host(const FCoHHostSettings& Settings)
 {
+	SaveStageCostume();
 	UWorld* World = GetGameInstance()->GetWorld();
 	if (!World || Zones.Num() == 0) return;
 	LastHost = Settings;
@@ -643,12 +647,20 @@ void UCoHFrontend::ReturnToHQ()
 	bLeaving = true;
 	ActiveName.Reset();
 	ActivePassword.Reset();
+	CloseLeaveMenu();
+	UGameplayStatics::OpenLevel(World, FName(*FrontendMap), true);
+}
+
+void UCoHFrontend::CloseLeaveMenu()
+{
 	if (LeaveMenu.IsValid())
 	{
-		if (UGameViewportClient* VC = GetGameInstance()->GetGameViewportClient()) VC->RemoveViewportWidgetContent(LeaveMenu.ToSharedRef());
+		if (UGameViewportClient* VC = GetGameInstance() ? GetGameInstance()->GetGameViewportClient() : nullptr)
+		{
+			VC->RemoveViewportWidgetContent(LeaveMenu.ToSharedRef());
+		}
 		LeaveMenu.Reset();
 	}
-	UGameplayStatics::OpenLevel(World, FName(*FrontendMap), true);
 }
 
 void UCoHFrontend::QuitGame()
@@ -699,6 +711,7 @@ void UCoHFrontend::HandleNetworkFailure(UWorld* World, UNetDriver*, ENetworkFail
 	if (bLeaving) return;
 	// a host doesn't care when one of its players drops
 	if (World && World->GetNetMode() == NM_ListenServer) return;
+	CloseLeaveMenu();
 	bConnecting = false;
 	if (Message.Contains(TEXT("WRONG_PASSWORD")))
 		ErrorText = TEXT("Wrong password. Ask the host for the current one.");
@@ -716,6 +729,7 @@ void UCoHFrontend::HandleNetworkFailure(UWorld* World, UNetDriver*, ENetworkFail
 void UCoHFrontend::HandleTravelFailure(UWorld*, ETravelFailure::Type Type, const FString& Message)
 {
 	if (bLeaving) return;
+	CloseLeaveMenu();
 	bConnecting = false;
 	ErrorText = Type == ETravelFailure::PackageMissing || Type == ETravelFailure::NoLevel
 		? TEXT("This PC is missing the zone the server is running. Update the game files.")
@@ -759,6 +773,7 @@ void UCoHFrontend::RescanHeroes()
 	}
 	HeroList.Sort([](const FCoHHeroCard& A, const FCoHHeroCard& B) { return A.Name < B.Name; });
 	++Revision;
+	++HeroRevision;
 }
 
 const FCoHHeroCard* UCoHFrontend::ChosenHeroCard() const
@@ -768,10 +783,13 @@ const FCoHHeroCard* UCoHFrontend::ChosenHeroCard() const
 
 void UCoHFrontend::ChooseHero(const FString& File)
 {
+	if (!SelectedHero.IsEmpty() && SelectedHero != File)
+		SaveStageCostume();
 	SelectedHero = File;
 	Save();
 	if (ACoHHeroStage* S = HeroStage.Get()) S->ShowHero(File);
 	++Revision;
+	++HeroRevision;
 }
 
 ACoHHeroCharacter* UCoHFrontend::StageHero() const
@@ -784,6 +802,13 @@ void UCoHFrontend::SaveStageLooks()
 {
 	ACoHHeroCharacter* H = StageHero();
 	if (H && H->Progress) H->Progress->SaveLooks();
+	RescanHeroes();
+}
+
+void UCoHFrontend::SaveStageCostume()
+{
+	ACoHHeroCharacter* H = StageHero();
+	if (H && H->Progress) H->Progress->SaveCostume();
 	RescanHeroes();
 }
 
@@ -874,10 +899,95 @@ bool UCoHFrontend::CreateHero(const FString& Name, const FString& StarterClass, 
 	TSharedPtr<FJsonObject> O;
 	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), O) || !O.IsValid()) { OutError = TEXT("That starter file is broken."); return false; }
 	O->SetStringField(TEXT("name"), Clean);
+	if (!O->HasField(TEXT("costume")))
+	{
+		FCoHHeroRecord TmpH;
+		FString TmpOut;
+		TSharedRef<TJsonWriter<>> TW = TJsonWriterFactory<>::Create(&TmpOut);
+		FJsonSerializer::Serialize(O.ToSharedRef(), TW);
+		if (R->HeroFromJson(TmpOut, TmpH))
+		{
+			TmpH.Costume.SkinTone = FLinearColor::FromSRGBColor(FColor(171, 132, 113, 255));
+			TmpH.Costume.PrimaryColor = FLinearColor::FromSRGBColor(FColor(24, 82, 215, 255));
+			TmpH.Costume.SecondaryColor = FLinearColor::FromSRGBColor(FColor(225, 42, 42, 255));
+			R->PopulateDefaultClassicCostume(TmpH.Costume, TEXT("male"));
+			if (R->SaveHero(Path, TmpH))
+			{
+				RescanHeroes();
+				ChooseHero(File);
+				return true;
+			}
+		}
+	}
 	FString Out;
 	TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Out);
 	FJsonSerializer::Serialize(O.ToSharedRef(), W);
 	if (!FFileHelper::SaveStringToFile(Out, *Path)) { OutError = TEXT("Couldn't write ") + Path; return false; }
+	RescanHeroes();
+	ChooseHero(File);
+	return true;
+}
+
+bool UCoHFrontend::CreateHeroCustom(const FString& Name, const FString& ArchetypeClass, const FString& Origin,
+	const FString& PrimarySet, const FString& SecondarySet, const FString& CoHBody, FString& OutError)
+{
+	const FString Clean = Name.TrimStartAndEnd();
+	if (Clean.Len() < 2) { OutError = TEXT("Give your hero a name (at least 2 characters)."); return false; }
+	const FString File = FPaths::MakeValidFileName(Clean, '_');
+	IFileManager::Get().MakeDirectory(*UCoHHeroProgress::LocalHeroDir(), true);
+	const FString Path = UCoHHeroProgress::LocalHeroDir() / File + TEXT(".json");
+	if (FPaths::FileExists(Path)) { OutError = TEXT("You already have a hero with that name."); return false; }
+
+	const UCoHGameRules* R = GetGameInstance()->GetSubsystem<UCoHGameRules>();
+	const UCoHPowerDatabase* DB = GetGameInstance()->GetSubsystem<UCoHPowerDatabase>();
+	if (!R || !DB)
+	{
+		OutError = TEXT("Game rules or power database is not loaded.");
+		return false;
+	}
+
+	FString NormBody = CoHBody.ToLower();
+	if (NormBody != TEXT("fem") && NormBody != TEXT("huge")) NormBody = TEXT("male");
+
+	FCoHHeroRecord H;
+	H.Name = Clean;
+	H.Class = ArchetypeClass.IsEmpty() ? TEXT("Class_Blaster") : ArchetypeClass;
+	H.Origin = Origin.IsEmpty() ? TEXT("Mutation") : Origin;
+	H.Level = 1;
+	H.XP = 0;
+	H.Debt = 0;
+	H.Influence = 0;
+	H.Primary = PrimarySet;
+	H.Secondary = SecondarySet;
+	H.Preset = NormBody == TEXT("fem") ? TEXT("Model_MsLiberty")
+		: NormBody == TEXT("huge") ? TEXT("Model_Back_Alley_Brawler")
+		: TEXT("Model_Positron");
+
+	auto PickFirstPower = [&](const FString& SetId)
+	{
+		for (const FCoHPowerSetDef& PS : DB->PowerSets)
+		{
+			if (!PS.Id.Equals(SetId, ESearchCase::IgnoreCase)) continue;
+			for (const TPair<FName, int32>& P : PS.Powers)
+			{
+				if (P.Value <= 1) { H.Picks.Add({ 1, P.Key }); return; }
+			}
+			if (PS.Powers.Num() > 0) { H.Picks.Add({ 1, PS.Powers[0].Key }); return; }
+		}
+	};
+	if (!H.Primary.IsEmpty()) PickFirstPower(H.Primary);
+	if (!H.Secondary.IsEmpty()) PickFirstPower(H.Secondary);
+
+	H.Costume.SkinTone = FLinearColor::FromSRGBColor(FColor(171, 132, 113, 255));
+	H.Costume.PrimaryColor = FLinearColor::FromSRGBColor(FColor(0, 85, 255, 255));
+	H.Costume.SecondaryColor = FLinearColor::FromSRGBColor(FColor(255, 190, 0, 255));
+	R->PopulateDefaultClassicCostume(H.Costume, NormBody);
+
+	if (!R->SaveHero(Path, H))
+	{
+		OutError = TEXT("Couldn't write ") + Path;
+		return false;
+	}
 	RescanHeroes();
 	ChooseHero(File);
 	return true;

@@ -1,10 +1,12 @@
 #include "CoHHeroProgress.h"
+#include "CoHHeroCharacter.h"
 #include "CoHItems.h"
 #include "CoHSocial.h"
 #include "CoHBadges.h"
 #include "CoHCombat.h"
 #include "CoHStory.h"
 #include "CoHPowers.h"
+#include "CoHWorldGameplay.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -13,7 +15,22 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
 #include "HAL/IConsoleManager.h"
+
+namespace
+{
+	bool CoHSaveStringAtomic(const FString& Path, const FString& Content)
+	{
+		const FString Tmp = Path + TEXT(".tmp");
+		if (FFileHelper::SaveStringToFile(Content, *Tmp))
+		{
+			if (IFileManager::Get().Move(*Path, *Tmp, true, true, false, true)) return true;
+			IFileManager::Get().Delete(*Tmp, false, true, true);
+		}
+		return FFileHelper::SaveStringToFile(Content, *Path);
+	}
+}
 
 UCoHHeroProgress::UCoHHeroProgress()
 {
@@ -23,9 +40,24 @@ UCoHHeroProgress::UCoHHeroProgress()
 void UCoHHeroProgress::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-	DOREPLIFETIME(UCoHHeroProgress, Hero);
+	DOREPLIFETIME_CONDITION(UCoHHeroProgress, Hero, COND_OwnerOnly);
+	DOREPLIFETIME(UCoHHeroProgress, Appearance);
 	DOREPLIFETIME(UCoHHeroProgress, bHasRecord);
 	DOREPLIFETIME(UCoHHeroProgress, CombatLevel);
+}
+
+void UCoHHeroProgress::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (UWorld* W = GetWorld())
+	{
+		W->GetTimerManager().ClearTimer(SaveDebounceTimer);
+	}
+	if (bSavePending && GetOwnerRole() == ROLE_Authority && bHasRecord)
+	{
+		bSavePending = false;
+		Save();
+	}
+	Super::EndPlay(Reason);
 }
 
 UCoHHeroProgress* UCoHHeroProgress::Of(const AActor* A) { return A ? A->FindComponentByClass<UCoHHeroProgress>() : nullptr; }
@@ -60,6 +92,7 @@ void UCoHHeroProgress::ApplyLooks(const TArray<FCoHPowerLook>& Looks)
 		S.Tint = K.Tint; S.Tint2 = K.Tint2; S.Theme = K.Theme;
 		S.bCustomPoint = K.bPoint; S.PointBone = K.PointBone; S.PointOffset = K.PointOffset;
 		S.Clip = K.Clip.IsEmpty() ? FSoftObjectPath() : FSoftObjectPath(K.Clip);
+		S.bMirror = K.bMirror;
 	}
 }
 
@@ -70,30 +103,62 @@ TArray<FCoHPowerLook> UCoHHeroProgress::LooksFromStyles() const
 		for (const TPair<FName, FCoHPowerStyle>& KV : P->Styles)
 		{
 			const FCoHPowerStyle& S = KV.Value;
-			if (!S.bCustomEmitter && S.Tint.A <= 0.f && S.Tint2.A <= 0.f && S.Theme < 0 && !S.Clip.IsValid()) continue;     // nothing changed
+			if (!S.bCustomEmitter && S.Tint.A <= 0.f && S.Tint2.A <= 0.f && S.Theme < 0 && !S.Clip.IsValid() && !S.bMirror) continue;     // nothing changed
 			FCoHPowerLook K;
 			K.Power = KV.Key; K.Emitter = (int32)S.Emitter; K.bEmitter = S.bCustomEmitter;
 			K.Tint = S.Tint; K.Tint2 = S.Tint2; K.Theme = S.Theme;
 			K.bPoint = S.bCustomPoint; K.PointBone = S.PointBone; K.PointOffset = S.PointOffset;
 			K.Clip = S.Clip.IsValid() ? S.Clip.ToString() : FString();
+			K.bMirror = S.bMirror;
 			Out.Add(K);
 		}
 	return Out;
 }
 
+void UCoHHeroProgress::SyncAppearance()
+{
+	if (GetOwnerRole() != ROLE_Authority || !bHasRecord) return;
+	Appearance.Preset = Hero.Preset;
+	Appearance.Costume = Hero.Costume;
+	Appearance.Looks = LooksFromStyles();
+}
+
+void UCoHHeroProgress::OnRep_Appearance()
+{
+	APawn* Pawn = Cast<APawn>(GetOwner());
+	if (Pawn && !Pawn->IsLocallyControlled())
+	{
+		Hero.Preset = Appearance.Preset;
+		Hero.Costume = Appearance.Costume;
+		Hero.Looks = Appearance.Looks;
+		ApplyLooks(Appearance.Looks);
+		if (ACoHHeroCharacter* HeroChar = Cast<ACoHHeroCharacter>(GetOwner()))
+		{
+			HeroChar->RefreshBodyAndCostume();
+		}
+	}
+}
+
 void UCoHHeroProgress::OnRep_Hero()
 {
-	// other players' heroes: their powers in their own colours. The owner's
-	// styles are already its own (and may be mid-edit in the customize panel).
-	const APawn* Pawn = Cast<APawn>(GetOwner());
-	if (Pawn && !Pawn->IsLocallyControlled()) ApplyLooks(Hero.Looks);
+	if (ACoHHeroCharacter* HeroChar = Cast<ACoHHeroCharacter>(GetOwner()))
+	{
+		HeroChar->ApplyCoHBody();
+		HeroChar->ApplyCostumeGear();
+	}
 }
 
 void UCoHHeroProgress::SaveLooks()
 {
 	if (!bHasRecord) return;
-	if (GetOwnerRole() == ROLE_Authority) { Hero.Looks = LooksFromStyles(); Save(); }
+	if (GetOwnerRole() == ROLE_Authority) { Hero.Looks = LooksFromStyles(); SyncAppearance(); RequestSave(true); }
 	else ServerSetLooks(LooksFromStyles());
+}
+
+void UCoHHeroProgress::SaveCostume()
+{
+	if (!bHasRecord) return;
+	if (GetOwnerRole() == ROLE_Authority) { SyncAppearance(); RequestSave(true); }
 }
 
 void UCoHHeroProgress::ServerSetLooks_Implementation(const TArray<FCoHPowerLook>& Looks)
@@ -101,7 +166,8 @@ void UCoHHeroProgress::ServerSetLooks_Implementation(const TArray<FCoHPowerLook>
 	if (!bHasRecord) return;
 	ApplyLooks(Looks);
 	Hero.Looks = Looks;
-	Save();
+	SyncAppearance();
+	RequestSave(true);
 }
 
 void UCoHHeroProgress::LoadHeroRecord(const FCoHHeroRecord& H)
@@ -112,6 +178,7 @@ void UCoHHeroProgress::LoadHeroRecord(const FCoHHeroRecord& H)
 	Apply(true);
 	// the powers the hero restyled
 	ApplyLooks(Hero.Looks);
+	SyncAppearance();
 	UE_LOG(LogTemp, Log, TEXT("CoH hero: %s, %s level %d (%d XP), %s / %s, %d picks, preset %s"), *Hero.Name, *Hero.Class, Hero.Level, Hero.XP,
 		*Hero.Primary, *Hero.Secondary, Hero.Picks.Num(), *Hero.Preset);
 }
@@ -197,8 +264,12 @@ void UCoHHeroProgress::Award(int32 XP, int32 Influence)
 	if (Paid > 0) Msg += FString::Printf(TEXT("  (%d to debt)"), Paid);
 	if (Influence > 0) Msg += FString::Printf(TEXT("  +%d influence"), Influence);
 	Say(Msg, FLinearColor(0.55f, 0.85f, 1.f));
-	if (XPLevel() > LvBefore) Say(FString::Printf(TEXT("LEVEL UP! You can train to level %d (press L)"), XPLevel()), FLinearColor(1.f, 0.85f, 0.2f));
-	Save();
+	if (XPLevel() > LvBefore)
+	{
+		Say(FString::Printf(TEXT("LEVEL UP! Visit Ms. Liberty / a Hero Trainer (or press L) to train to level %d"), XPLevel()), FLinearColor(1.f, 0.85f, 0.2f));
+		CoHWorldAudio::PlayCue(GetOwner(), ECoHAudioCue::LevelUp);
+	}
+	RequestSave(false);
 }
 
 void UCoHHeroProgress::OnDefeatedByVillains()
@@ -295,10 +366,40 @@ void UCoHHeroProgress::ServerUseInspiration_Implementation(int32 Index)
 	if (UCoHPowerComponent* C = Powers()) C->UseFreePower(P);
 }
 
+void UCoHHeroProgress::RequestSave(bool bImmediate)
+{
+	if (GetOwnerRole() != ROLE_Authority || !bHasRecord) return;
+	UWorld* W = GetWorld();
+	if (bImmediate || !W)
+	{
+		if (W) W->GetTimerManager().ClearTimer(SaveDebounceTimer);
+		bSavePending = false;
+		Save();
+		return;
+	}
+	bSavePending = true;
+	if (!W->GetTimerManager().IsTimerActive(SaveDebounceTimer))
+	{
+		W->GetTimerManager().SetTimer(SaveDebounceTimer, this, &UCoHHeroProgress::FlushPendingSave, 5.0f, false);
+	}
+}
+
+void UCoHHeroProgress::FlushPendingSave()
+{
+	if (!bSavePending || GetOwnerRole() != ROLE_Authority || !bHasRecord)
+	{
+		bSavePending = false;
+		return;
+	}
+	bSavePending = false;
+	Save();
+}
+
 void UCoHHeroProgress::Save()
 {
 	const UCoHGameRules* R = UCoHGameRules::Get(this);
 	if (!R || !bHasRecord || GetOwnerRole() != ROLE_Authority) return;
+	bSavePending = false;
 	// the powers' looks are the component's styles: written as they stand
 	FCoHHeroRecord Out = Hero;
 	Out.Looks = LooksFromStyles();
@@ -312,7 +413,7 @@ void UCoHHeroProgress::Save()
 		if (const APawn* Pawn = Cast<APawn>(GetOwner()))
 			if (const APlayerState* PS = Pawn->GetPlayerState()) Player = PS->GetPlayerName();
 	const FString Backup = FPaths::ProjectSavedDir() / TEXT("HeroBackups") / FPaths::MakeValidFileName(Player) / FPaths::MakeValidFileName(Out.Name) + TEXT(".json");
-	FFileHelper::SaveStringToFile(Json, *Backup);
+	CoHSaveStringAtomic(Backup, Json);
 }
 
 void UCoHHeroProgress::SaveLocal()
@@ -330,7 +431,7 @@ void UCoHHeroProgress::ClientSaveHero_Implementation(const FString& Json)
 	// a player who already left: the host runs this itself, and the file isn't the host's
 	if (const APawn* Pawn = Cast<APawn>(GetOwner()); Pawn && !Pawn->IsLocallyControlled()) return;
 	const FString Path = LocalHeroDir() / SaveFile;
-	if (FFileHelper::SaveStringToFile(Json, *Path)) { UE_LOG(LogTemp, Log, TEXT("CoH hero saved: %s"), *Path); }
+	if (CoHSaveStringAtomic(Path, Json)) { UE_LOG(LogTemp, Log, TEXT("CoH hero saved: %s"), *Path); }
 	else { UE_LOG(LogTemp, Warning, TEXT("CoH hero: could not save %s"), *Path); }
 }
 
@@ -342,38 +443,74 @@ void UCoHHeroProgress::RewardDefeat(UCoHPowerComponent* Victim, const FString& R
 	for (const auto& KV : Victim->DamageBy) Total += KV.Value;
 	if (Total <= 0.f) return;
 	const FVector Where = Victim->GetOwner()->GetActorLocation();
+	const float CreditDist = R->KillCreditFeet * 30.48f;
 	UCoHHeroProgress* Top = nullptr; float TopDamage = 0.f; bool bTopItems = false;
-	// teams share: each teammate in range gets the whole team's share of the defeat
+
 	TMap<int32, float> TeamDamage;
-	TMap<AActor*, float> Credit;
-	for (const auto& KV : Victim->DamageBy)
-		if (const UCoHSocial* So = UCoHSocial::Of(KV.Key.Get())) if (So->TeamId != 0) TeamDamage.FindOrAdd(So->TeamId) += KV.Value;
+	TMap<int32, TArray<UCoHHeroProgress*>> TeamMatesInRange;
+	TMap<UCoHHeroProgress*, float> SoloDamage;
+
 	for (const auto& KV : Victim->DamageBy)
 	{
 		AActor* Who = KV.Key.Get();
 		if (!Who || KV.Value <= 0.f) continue;
 		const UCoHSocial* So = UCoHSocial::Of(Who);
-		if (!So || So->TeamId == 0) { Credit.FindOrAdd(Who) += KV.Value; continue; }
-		for (APawn* Mate : So->TeamMembers()) Credit.FindOrAdd(Mate) = TeamDamage.FindRef(So->TeamId);
+		if (So && So->TeamId != 0)
+		{
+			TeamDamage.FindOrAdd(So->TeamId) += KV.Value;
+			if (!TeamMatesInRange.Contains(So->TeamId))
+			{
+				TArray<UCoHHeroProgress*>& List = TeamMatesInRange.Add(So->TeamId);
+				for (APawn* Mate : So->TeamMembers())
+				{
+					if (!Mate || FVector::Dist(Mate->GetActorLocation(), Where) > CreditDist) continue;
+					if (UCoHHeroProgress* H = Of(Mate); H && H->bHasRecord) List.AddUnique(H);
+				}
+			}
+		}
+		else if (FVector::Dist(Who->GetActorLocation(), Where) <= CreditDist)
+		{
+			if (UCoHHeroProgress* H = Of(Who); H && H->bHasRecord) SoloDamage.FindOrAdd(H) += KV.Value;
+		}
 	}
-	for (const auto& KV : Credit)
+
+	auto GrantAward = [&](UCoHHeroProgress* H, const FCoHAward& Aw, float SharePct)
 	{
-		AActor* Who = KV.Key;
-		UCoHHeroProgress* H = Of(Who);
-		if (!H || !H->bHasRecord || KV.Value <= 0.f) continue;
-		// no kill credit past 200 ft (DIST_FOR_KILL_CREDIT)
-		if (FVector::Dist(Who->GetActorLocation(), Where) > R->KillCreditFeet * 30.48f) continue;
-		const TArray<FCoHAward> A = R->Defeat(Rank, Victim->Level - 1, { H->EffectiveLevel() - 1 }, KV.Value / Total, Group);
-		if (A.Num() == 0) continue;
-		UE_LOG(LogTemp, Log, TEXT("CoH reward: %s level %d %s defeated -> %s (%.0f%% damage): %d XP, %d influence"), *Group, Victim->Level, *Rank,
-			*H->Hero.Name, 100.f * KV.Value / Total, A[0].XP, A[0].Influence);
-		H->Award(A[0].XP, A[0].Influence);
+		AActor* Who = H->GetOwner();
+		UE_LOG(LogTemp, Log, TEXT("CoH reward: %s level %d %s defeated -> %s (%.0f%% damage): %d XP, %d influence"),
+			*Group, Victim->Level, *Rank, *H->Hero.Name, SharePct, Aw.XP, Aw.Influence);
+		H->Award(Aw.XP, Aw.Influence);
 		UCoHStoryComponent::OnVillainDefeated(Who, Victim->GetOwner());      // defeat-X tasks
 		const ACoHCombatEnemy* Foe = Cast<ACoHCombatEnemy>(Victim->GetOwner());
 		UCoHBadges::OnDefeat(Who, Group, Rank, Foe ? Foe->Villain : FString());      // defeat badges
 		const float Own = Victim->DamageBy.FindRef(Who);
-		if (Own > TopDamage) { TopDamage = Own; Top = H; bTopItems = A[0].bItems; }
+		if (Own > TopDamage) { TopDamage = Own; Top = H; bTopItems = Aw.bItems; }
+	};
+
+	for (const auto& TeamPair : TeamMatesInRange)
+	{
+		const float TDmg = TeamDamage.FindRef(TeamPair.Key);
+		const TArray<UCoHHeroProgress*>& Mates = TeamPair.Value;
+		if (TDmg <= 0.f || Mates.Num() == 0) continue;
+		TArray<int32> TeamLevels;
+		TeamLevels.Reserve(Mates.Num());
+		for (UCoHHeroProgress* H : Mates) TeamLevels.Add(H->EffectiveLevel() - 1);
+		const TArray<FCoHAward> A = R->Defeat(Rank, Victim->Level - 1, TeamLevels, TDmg / Total, Group);
+		for (int32 i = 0; i < Mates.Num() && i < A.Num(); ++i)
+		{
+			GrantAward(Mates[i], A[i], 100.f * TDmg / Total);
+		}
 	}
+
+	for (const auto& SoloPair : SoloDamage)
+	{
+		UCoHHeroProgress* H = SoloPair.Key;
+		const float Dmg = SoloPair.Value;
+		if (!H || Dmg <= 0.f) continue;
+		const TArray<FCoHAward> A = R->Defeat(Rank, Victim->Level - 1, { H->EffectiveLevel() - 1 }, Dmg / Total, Group);
+		if (A.Num() > 0) GrantAward(H, A[0], 100.f * Dmg / Total);
+	}
+
 	if (Top && bTopItems) Top->AddInspiration(R->RollDrop(Rank, Victim->Level - 1, Group));
 	if (Top && bTopItems) UCoHEnhancements::OnVillainDefeated(Top->GetOwner(), Victim->Level);      // and sometimes an enhancement
 	if (Top && bTopItems) UCoHEnhancements::OnVillainDefeatedInventions(Top->GetOwner(), Rank, Victim->Level, Group);      // salvage and recipes

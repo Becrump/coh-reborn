@@ -6,9 +6,12 @@
 #include "CoHBadges.h"
 #include "CoHSocial.h"
 #include "CoHPowers.h"
+#include "CoHUIArt.h"
 #include "Animation/AnimSequenceBase.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -18,6 +21,7 @@
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -32,9 +36,14 @@
 #include "Net/UnrealNetwork.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "ShowFlags.h"
+#include "Styling/CoreStyle.h"
+#include "Styling/SlateBrush.h"
+#include "Styling/SlateTypes.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SWeakWidget.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -48,7 +57,15 @@
 // (unique names: the unity build joins this file with CoHEffects.cpp, which has its own Str/Num)
 	static FString StoryStr(const TSharedPtr<FJsonObject>& O, const TCHAR* K)
 	{
-		FString V; if (O.IsValid()) O->TryGetStringField(K, V); return V;
+		FString V;
+		if (!O.IsValid() || !O->TryGetStringField(K, V)) return V;
+		if (V.Len() >= 7 && (V[0] == TEXT('P') || V[0] == TEXT('K')))
+		{
+			bool bDigits = true;
+			for (int32 i = 1; i < V.Len(); ++i) if (!FChar::IsDigit(V[i])) { bDigits = false; break; }
+			if (bDigits) V.Empty();
+		}
+		return V;
 	}
 	static double StoryNum(const TSharedPtr<FJsonObject>& O, const TCHAR* K, double D = 0)
 	{
@@ -266,6 +283,7 @@ void UCoHStory::Initialize(FSubsystemCollectionBase& Collection)
 		for (const auto& KV : Sp->Values)
 		{
 			const FString Zone = FString(KV.Key);
+			if (NoHospitalZones.Contains(Zone)) continue;
 			for (const auto& V : KV.Value->AsArray())
 			{
 				const auto O = V->AsObject();
@@ -481,44 +499,87 @@ public:
 	void Construct(const FArguments& Args)
 	{
 		Owner = Args._Owner;
+		PortraitBrush.ImageSize = FVector2D(128.f, 128.f);
+		PortraitBrush.DrawAs = ESlateBrushDrawType::Image;
 		// the panel fills the whole viewport: only its windows take clicks, the rest goes through
 		SetVisibility(EVisibility::SelfHitTestInvisible);
 		ChildSlot
 		[
 			SNew(SOverlay)
-			+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 220, 18, 0)
+			+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 128, 18, 0)
 			[
 				SNew(SBox).WidthOverride(340)
+				.Visibility_Lambda([this]() { return TrackerText().IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
 				[
-					SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.02f, 0.04f, 0.1f, 0.55f)).Padding(8)
-					.Visibility_Lambda([this]() { return TrackerText().IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
+					SNew(SCoHWindow)
+					.Title(FText::FromString(TEXT("MISSIONS")))
+					.WindowKey(TEXT("Tracker"))
+					.bShowClose(false)
+					.ContentPadding(FMargin(10.f, 6.f))
 					[
-						SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(FLinearColor(1.f, 0.92f, 0.6f))
-						.Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+						SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(FLinearColor(0.95f, 0.96f, 1.f))
+						.Font(CoHUI::Font(13.f))
 						.Text_Lambda([this]() { return FText::FromString(TrackerText()); })
 					]
 				]
 			]
-			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(60, 0, 0, 0)
+			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(0, 0, 0, 36)
 			[
-				SAssignNew(Window, SBox).WidthOverride(520).MaxDesiredHeight(560).Visibility(EVisibility::Collapsed)
+				SAssignNew(Window, SBox).WidthOverride(640).MinDesiredHeight(380).MaxDesiredHeight(540).Visibility(EVisibility::Collapsed)
 				[
-					SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.03f, 0.06f, 0.16f, 0.92f)).Padding(14)
+					SNew(SCoHWindow)
+					.Title_Lambda([this]() { return FText::FromString(DialogTitle); })
+					.WindowKey(TEXT("Dialog"))
+					.bShowClose(true)
+					.ContentPadding(FMargin(18.f, 14.f))
+					.OnClose_Lambda([this]() { if (UCoHStoryComponent* C = Owner.Get()) C->ClosePage(); })
 					[
 						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
-						[
-							SAssignNew(Title, STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15)).ColorAndOpacity(FLinearColor(0.55f, 0.85f, 1.f))
-						]
 						+ SVerticalBox::Slot().FillHeight(1.f)
 						[
-							SNew(SScrollBox)
-							+ SScrollBox::Slot()
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(0, 2, 18, 0)
 							[
-								SAssignNew(Body, STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12)).ColorAndOpacity(FLinearColor::White)
+								SAssignNew(PortraitFrame, SBorder)
+								.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+								.BorderBackgroundColor(FLinearColor(0.18f, 0.62f, 0.96f, 0.9f))
+								.Padding(2.f)
+								[
+									SNew(SBorder)
+									.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+									.BorderBackgroundColor(FLinearColor(0.0f, 0.38f, 0.78f, 1.f))
+									.Padding(0.f)
+									[
+										SNew(SBox).WidthOverride(128).HeightOverride(128)
+										[
+											SAssignNew(PortraitImage, SImage)
+											.Image(&PortraitBrush)
+										]
+									]
+								]
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Fill)
+							[
+								SNew(SScrollBox)
+								+ SScrollBox::Slot().Padding(0, 2, 6, 4)
+								[
+									SAssignNew(Body, STextBlock)
+									.AutoWrapText(true)
+									.Font(CoHUI::Font(14.f))
+									.ColorAndOpacity(FLinearColor(0.96f, 0.98f, 1.f))
+								]
 							]
 						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 10)
+						[
+							SNew(SBox).HeightOverride(1.5f)
+							[
+								SNew(SBorder)
+								.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+								.BorderBackgroundColor(FLinearColor(0.86f, 0.93f, 1.f, 0.85f))
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight()
 						[
 							SAssignNew(Buttons, SVerticalBox)
 						]
@@ -530,19 +591,47 @@ public:
 
 	void ShowPage(const FCoHDialogPage& Page)
 	{
-		Title->SetText(FText::FromString(Page.Title));
+		DialogTitle = Page.Title;
 		Body->SetText(FText::FromString(Page.Body));
+
+		UTextureRenderTarget2D* RT = nullptr;
+		if (UCoHStoryComponent* C = Owner.Get())
+		{
+			if (!Page.SpeakerKey.IsEmpty() || !Page.SpeakerModel.IsEmpty())
+			{
+				RT = C->CaptureSpeakerPortrait(Page.SpeakerKey, Page.SpeakerModel);
+			}
+		}
+		if (PortraitFrame.IsValid() && PortraitImage.IsValid())
+		{
+			if (RT)
+			{
+				PortraitBrush.SetResourceObject(RT);
+				PortraitImage->SetImage(&PortraitBrush);
+				PortraitFrame->SetVisibility(EVisibility::Visible);
+			}
+			else
+			{
+				PortraitBrush.SetResourceObject(nullptr);
+				PortraitFrame->SetVisibility(EVisibility::Collapsed);
+			}
+		}
+
 		Buttons->ClearChildren();
-		Actions.Reset();
+		TWeakObjectPtr<UCoHStoryComponent> WeakOwner = Owner;
 		for (int32 i = 0; i < Page.Labels.Num() && i < Page.Actions.Num(); ++i)
 		{
 			const FString Action = Page.Actions[i];
-			Actions.Add(Action);
-			Buttons->AddSlot().AutoHeight().Padding(0, 2)
-			[
-				SNew(SButton).OnClicked_Lambda([this, Action]()
+			const bool bIsLeave = Action == TEXT("close");
+			TSharedPtr<SButton> Btn;
+			TSharedPtr<STextBlock> LinkText;
+			SAssignNew(Btn, SButton)
+				.ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder"))
+				.ContentPadding(FMargin(2.f, 3.f))
+				.Cursor(EMouseCursor::Hand)
+				.OnClicked_Lambda([WeakOwner, Action]()
 				{
-					if (UCoHStoryComponent* C = Owner.Get())
+					if (UCoHStoryComponent* C = WeakOwner.Get())
 					{
 						if (Action == TEXT("close")) C->ClosePage();
 						else C->ServerChoose(Action);
@@ -550,34 +639,33 @@ public:
 					return FReply::Handled();
 				})
 				[
-					SNew(STextBlock).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
-					.Text(FText::FromString(i < 9 ? FString::Printf(TEXT("%d. %s"), i + 1, *Page.Labels[i]) : Page.Labels[i]))
-				]
-			];
+					SAssignNew(LinkText, STextBlock)
+					.AutoWrapText(true)
+					.Font(CoHUI::Font(14.f, true))
+					.Text(FText::FromString(Page.Labels[i]))
+				];
+			TWeakPtr<SButton> WeakBtn = Btn;
+			LinkText->SetColorAndOpacity(TAttribute<FSlateColor>::CreateLambda([WeakBtn, bIsLeave]()
+			{
+				const bool bHover = WeakBtn.IsValid() && WeakBtn.Pin()->IsHovered();
+				if (bHover) return FSlateColor(FLinearColor(1.f, 0.98f, 0.72f, 1.f));
+				return FSlateColor(bIsLeave ? FLinearColor(0.84f, 0.94f, 0.86f, 1.f) : FLinearColor(0.60f, 0.94f, 0.42f, 1.f));
+			}));
+			Buttons->AddSlot().AutoHeight().Padding(2.f, bIsLeave ? 10.f : 3.f, 2.f, 2.f)[Btn.ToSharedRef()];
 		}
 		Window->SetVisibility(EVisibility::Visible);
 	}
 	void Hide() { if (Window.IsValid()) Window->SetVisibility(EVisibility::Collapsed); }
 	bool IsOpen() const { return Window.IsValid() && Window->GetVisibility() == EVisibility::Visible; }
-	/** Number keys: the option shown as "n." (0-based index). False when the window is shut or has no such option. */
-	bool Pick(int32 Index)
-	{
-		UCoHStoryComponent* C = Owner.Get();
-		if (!C || !IsOpen() || !Actions.IsValidIndex(Index)) return false;
-		const FString Action = Actions[Index];
-		if (Action == TEXT("close")) C->ClosePage(); else C->ServerChoose(Action);
-		return true;
-	}
 
 private:
-	TArray<FString> Actions;
 	FString TrackerText() const
 	{
 		const UCoHStoryComponent* C = Owner.Get();
 		const UCoHHeroProgress* P = C ? C->Progress() : nullptr;
 		if (!P || !P->bHasRecord || (P->Hero.Story.Tasks.Num() == 0 && C->TaskForceLine.IsEmpty())) return FString();
 		const AActor* Me = C->GetOwner();
-		FString Out = TEXT("MISSIONS");
+		FString Out;
 		TArray<FCoHTaskState> List = P->Hero.Story.Tasks;
 		if (!C->TaskForceLine.IsEmpty())
 		{
@@ -586,7 +674,8 @@ private:
 		}
 		for (const FCoHTaskState& S : List)
 		{
-			Out += TEXT("\n- ") + S.Text;
+			if (!Out.IsEmpty()) Out += TEXT("\n");
+			Out += TEXT("- ") + S.Text;
 			if (!S.Waypoint.IsZero() && Me)
 			{
 				const FVector D = S.Waypoint - Me->GetActorLocation();
@@ -601,8 +690,12 @@ private:
 	}
 	TWeakObjectPtr<UCoHStoryComponent> Owner;
 	TSharedPtr<SBox> Window;
-	TSharedPtr<STextBlock> Title, Body;
+	TSharedPtr<SBorder> PortraitFrame;
+	TSharedPtr<SImage> PortraitImage;
+	FSlateBrush PortraitBrush;
+	TSharedPtr<STextBlock> Body;
 	TSharedPtr<SVerticalBox> Buttons;
+	FString DialogTitle;
 };
 
 // ------------------------------------------------------------------ ACoHStoryNPC
@@ -621,6 +714,9 @@ ACoHStoryNPC::ACoHStoryNPC()
 	Mesh->SetupAttachment(Cap);
 	Mesh->SetRelativeLocation(FVector(0, 0, -90.f));
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	Mesh->bVisibleInRayTracing = false;
+	Mesh->bComponentUseFixedSkelBounds = true;
 	Stand = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Stand"));
 	Stand->SetupAttachment(Cap);
 	Stand->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -661,17 +757,12 @@ void ACoHStoryNPC::ApplyLook()
 	else
 	{
 		Folder = TEXT("/Game/CoH/NPCs") / Model;
-		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
-		TArray<FAssetData> Found;
-		AR.GetAssetsByPath(FName(*Folder), Found, true);
-		for (const FAssetData& D : Found) if (D.IsInstanceOf(USkeletalMesh::StaticClass())) { SM = Cast<USkeletalMesh>(D.GetAsset()); break; }
+		SM = R->FindSkeletalMeshIn(Folder);
 		if (!SM)
 		{
 			// a hostage on a villain model (/Game/CoH/Enemies/<model>)
 			Folder = R->EnemyRoot / Model;
-			Found.Reset();
-			AR.GetAssetsByPath(FName(*Folder), Found, true);
-			for (const FAssetData& D : Found) if (D.IsInstanceOf(USkeletalMesh::StaticClass())) { SM = Cast<USkeletalMesh>(D.GetAsset()); break; }
+			SM = R->FindSkeletalMeshIn(Folder);
 		}
 	}
 	if (!SM)
@@ -780,8 +871,9 @@ void ACoHMissionMarker::Tick(float Delta)
 	if (GetNetMode() == NM_DedicatedServer) return;
 	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	if (!PC) return;
-	// only the hero it is for sees it (teams: later)
-	const bool bMine = !ForHero || ForHero.Get() == PC->GetPawn();
+	// teammates share mission door and objective visibility
+	const APawn* LocalPawn = PC->GetPawn();
+	const bool bMine = !ForHero || ForHero.Get() == LocalPawn || UCoHSocial::SameTeam(ForHero.Get(), LocalPawn);
 	SetActorHiddenInGame(!bMine);
 	if (bMine && PC->PlayerCameraManager)
 	{
@@ -812,6 +904,13 @@ void ACoHMissionMap::OnRep_Map()
 	bool bOk = false;
 	// the same instance name on host and clients, so the level's actors match up
 	Streaming = ULevelStreamingDynamic::LoadLevelInstance(this, LevelPath, GetActorLocation(), FRotator::ZeroRotator, bOk, InstanceName);
+	if (!bOk && Streaming)
+	{
+		Streaming->SetShouldBeLoaded(false);
+		Streaming->SetShouldBeVisible(false);
+		Streaming->SetIsRequestingUnloadAndRemoval(true);
+		Streaming = nullptr;
+	}
 	UE_LOG(LogTemp, Log, TEXT("CoH mission map: %s as %s at %s: %s"), *LevelPath, *InstanceName, *GetActorLocation().ToCompactString(), bOk ? TEXT("loading") : TEXT("FAILED"));
 }
 
@@ -846,6 +945,17 @@ void ACoHStoryDirector::BeginPlay()
 	const UCoHStory* S = UCoHStory::Get(this);
 	UE_LOG(LogTemp, Log, TEXT("CoH story director: %d contacts and %d people to stand near players"),
 		S ? S->Contacts.Num() : 0, S ? S->People.Num() : 0);
+}
+
+void ACoHStoryDirector::EndPlay(const EEndPlayReason::Type Reason)
+{
+	for (FMission& M : Missions)
+	{
+		for (auto& F : M.Foes) if (F.IsValid()) F->Destroy();
+		FreeMission(M);
+	}
+	Missions.Reset();
+	Super::EndPlay(Reason);
 }
 
 ACoHStoryDirector* ACoHStoryDirector::Get(const UWorld* World)
@@ -993,6 +1103,23 @@ void ACoHStoryDirector::Tick(float Delta)
 			continue;
 		}
 		if (M.bEntered && !M.bFinished) CheckMission(M);
+		else if (M.bFinished && M.Map.IsValid())
+		{
+			bool bAnyoneInside = M.bInside && M.Hero.IsValid() && M.Hero->GetOwner() && IsMissionSpace(M.Hero->GetOwner()->GetActorLocation());
+			if (!bAnyoneInside)
+			{
+				for (const TWeakObjectPtr<APawn>& G : M.Guests)
+				{
+					if (APawn* P = G.Get(); P && IsMissionSpace(P->GetActorLocation())) { bAnyoneInside = true; break; }
+				}
+			}
+			if (!bAnyoneInside)
+			{
+				for (auto& F : M.Foes) if (F.IsValid()) F->Destroy();
+				FreeMission(M);
+				Missions.RemoveAt(i);
+			}
+		}
 	}
 }
 
@@ -1268,12 +1395,38 @@ void ACoHStoryDirector::PopulateIndoor(FMission& M)
 			FVector P;
 			if (Best) { UsedSpots.Add(Best); P = ToWorld(Best->Pos); }
 			else if (const FCoHMapSpot* E = Take(TEXT("Back"))) P = ToWorld(E->Pos);
-			else continue;
+			else
+			{
+				const FVector Jitter(FMath::FRandRange(-160.f, 160.f), FMath::FRandRange(-160.f, 160.f), 0.f);
+				TArray<FVector> Pool;
+				for (const auto& OKV : Map->Objectives) for (const FCoHMapSpot& Sp : OKV.Value) Pool.Add(ToWorld(Sp.Pos));
+				if (Pool.Num() == 0) for (const FCoHMapSpot& Enc : Map->Encounters) if (Enc.Rank != TEXT("Lobby")) Pool.Add(ToWorld(Enc.Pos));
+				P = Pool.Num() ? Pool[FMath::RandRange(0, Pool.Num() - 1)] + Jitter : ToWorld(Map->Start) + Jitter;
+			}
 			PlaceClickable(M, o, P);
 		}
 	}
 	TickRuns(M);
 	M.ExitMarker = SpawnMarker(ECoHMarkerKind::Exit, ToWorld(Map->Exit), Hero, TEXT("Exit"), M.Task);
+	// Warm ambient fill lights at the indoor lobby & exit so streamed interiors are always cleanly readable
+	if (M.ExitMarker.IsValid())
+	{
+		auto AddInteriorFill = [&](const FVector& WorldPos, float Radius, float Intensity)
+		{
+			if (UPointLightComponent* L = NewObject<UPointLightComponent>(M.ExitMarker.Get()))
+			{
+				L->SetLightColor(FLinearColor(0.95f, 0.96f, 1.0f));
+				L->SetIntensity(Intensity);
+				L->SetAttenuationRadius(Radius);
+				L->SetCastShadows(false);
+				L->SetupAttachment(M.ExitMarker->GetRootComponent());
+				L->RegisterComponent();
+				L->SetWorldLocation(WorldPos);
+			}
+		};
+		AddInteriorFill(ToWorld(Map->Start) + FVector(0, 0, 260.f), 2800.f, 7500.f);
+		AddInteriorFill(ToWorld(Map->Exit) + FVector(0, 0, 240.f), 2200.f, 5500.f);
+	}
 	UE_LOG(LogTemp, Log, TEXT("CoH story: mission %s inside %s: %d villains (%s, level %d), %d objectives, %d spawns (%d waiting), team of %d"),
 		*M.Task, *M.MapId, M.Foes.Num(), *Group, Level, M.ObjectivesLeft, M.Runs.Num(),
 		M.Runs.FilterByPredicate([](const FMission::FRun& R) { return !R.bCreated; }).Num(), M.Heroes);
@@ -1434,13 +1587,21 @@ void ACoHStoryDirector::CreateRun(FMission& M, int32 RunIdx)
 				continue;
 			}
 			FString Villain = A.Villain;
-			if (Villain.IsEmpty())
+			if (A.Role != TEXT("object") && (Villain.IsEmpty() || !GR->Kit(Villain)))
 			{
+				Villain.Empty();
 				const FString AG = A.Group.IsEmpty() ? G : A.Group;
-				for (const FString& Rank : { A.Rank.IsEmpty() ? FString(TEXT("Minion")) : A.Rank, FString(TEXT("Lieutenant")), FString(TEXT("Minion")) })
+				TArray<FString> TryGroups = { AG };
+				if (!G.IsEmpty() && !G.Equals(AG, ESearchCase::IgnoreCase)) TryGroups.Add(G);
+				TryGroups.AddUnique(TEXT("Hellions"));
+				for (const FString& TG : TryGroups)
 				{
-					const TArray<FString> Roll = CoHStoryRoll(GR, AG, Rank, Level);
-					if (Roll.Num()) { Villain = Roll[FMath::RandRange(0, Roll.Num() - 1)]; break; }
+					for (const FString& Rank : { A.Rank.IsEmpty() ? FString(TEXT("Minion")) : A.Rank, FString(TEXT("Lieutenant")), FString(TEXT("Minion")) })
+					{
+						const TArray<FString> Roll = CoHStoryRoll(GR, TG, Rank, Level);
+						if (Roll.Num()) { Villain = Roll[FMath::RandRange(0, Roll.Num() - 1)]; break; }
+					}
+					if (!Villain.IsEmpty()) break;
 				}
 			}
 			ACoHCombatEnemy* E = Villain.IsEmpty() ? nullptr : SpawnFoe(M, Villain, At, A.Name, Level, GroupId);
@@ -1463,14 +1624,24 @@ void ACoHStoryDirector::CreateRun(FMission& M, int32 RunIdx)
 	{
 		// no encounter of its own (or none of it could spawn): the spawn's boss with two, else three and a lieutenant
 		TArray<FVector> At = R.Spots;
+		const FString PackGroup = CoHStoryRoll(GR, G, TEXT("Minion"), Level).Num() ? G : FString(TEXT("Hellions"));
 		if (!Sp.Villain.IsEmpty())
 		{
 			const FVector BossAt = At.Num() ? At[0] : R.Center;
 			if (At.Num()) At.RemoveAt(0);
-			if (ACoHCombatEnemy* B = SpawnFoe(M, Sp.Villain, BossAt, Sp.Display, Level, GroupId)) M.Boss = B;
-			SpawnGroupAt(M, G, At, R.Center, 2, false, Level);
+			FString BossDef = GR->Kit(Sp.Villain) ? Sp.Villain : FString();
+			if (BossDef.IsEmpty())
+			{
+				for (const FString& Rank : { FString(TEXT("Boss")), FString(TEXT("Lieutenant")), FString(TEXT("Minion")) })
+				{
+					const TArray<FString> Roll = CoHStoryRoll(GR, PackGroup, Rank, Level);
+					if (Roll.Num()) { BossDef = Roll[FMath::RandRange(0, Roll.Num() - 1)]; break; }
+				}
+			}
+			if (ACoHCombatEnemy* B = BossDef.IsEmpty() ? nullptr : SpawnFoe(M, BossDef, BossAt, Sp.Display, Level, GroupId)) M.Boss = B;
+			SpawnGroupAt(M, PackGroup, At, R.Center, 2, false, Level);
 		}
-		else SpawnGroupAt(M, G, At, R.Center, 3, true, Level);
+		else SpawnGroupAt(M, PackGroup, At, R.Center, 3, true, Level);
 	}
 	for (int32 i = Before; i < M.Foes.Num(); ++i) R.Foes.AddUnique(M.Foes[i]);
 	if (Sp.Kind == TEXT("ambush"))
@@ -1970,7 +2141,7 @@ void UCoHStoryComponent::GiveSecondary(const TArray<FString>& Tables)
 	if (!S) return;
 	for (const FString& Name : Tables)
 	{
-		if (S->Rewards.Contains(Name)) GiveReward(Name);
+		if (S->Rewards.Contains(Name.ToLower())) GiveReward(Name);
 		else UCoHBadges::Grant(GetOwner(), Name);      // a reward token: the badge of that name
 	}
 }
@@ -2023,19 +2194,25 @@ int32 UCoHStoryComponent::HeroLevel() const
 void UCoHStoryComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	EnsureLocalUI();
+	// the host stands the contacts in the world (one director per map)
+	if (GetOwnerRole() == ROLE_Authority && GetWorld() && !ACoHStoryDirector::Get(GetWorld()))
+		GetWorld()->SpawnActor<ACoHStoryDirector>(ACoHStoryDirector::StaticClass(), FTransform::Identity);
+}
+
+void UCoHStoryComponent::EnsureLocalUI()
+{
+	if (Panel.IsValid() || Nav.IsValid()) return;
 	const APawn* Pawn = Cast<APawn>(GetOwner());
 	if (Pawn && Pawn->IsLocallyControlled() && GEngine && GEngine->GameViewport)
 	{
 		Panel = SNew(SCoHStoryPanel).Owner(this);
 		PanelHost = SNew(SWeakWidget).Visibility(EVisibility::SelfHitTestInvisible).PossiblyNullContent(Panel);
-		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 8);
+		GEngine->GameViewport->AddViewportWidgetContent(PanelHost.ToSharedRef(), 25);
 		Nav = SNew(SCoHNavPanel).Owner(this);
 		NavHost = SNew(SWeakWidget).Visibility(EVisibility::SelfHitTestInvisible).PossiblyNullContent(Nav);
-		GEngine->GameViewport->AddViewportWidgetContent(NavHost.ToSharedRef(), 7);
+		GEngine->GameViewport->AddViewportWidgetContent(NavHost.ToSharedRef(), 20);
 	}
-	// the host stands the contacts in the world (one director per map)
-	if (GetOwnerRole() == ROLE_Authority && GetWorld() && !ACoHStoryDirector::Get(GetWorld()))
-		GetWorld()->SpawnActor<ACoHStoryDirector>(ACoHStoryDirector::StaticClass(), FTransform::Identity);
 }
 
 void UCoHStoryComponent::EndPlay(const EEndPlayReason::Type Reason)
@@ -2095,10 +2272,19 @@ void UCoHStoryComponent::Show(const FCoHDialogPage& Page) { ClientShowPage(Page)
 void UCoHStoryComponent::ClientShowPage_Implementation(const FCoHDialogPage& Page)
 {
 	if (Panel.IsValid()) Panel->ShowPage(Page);
+	if (const APawn* P = Cast<APawn>(GetOwner()))
+	{
+		if (APlayerController* PC = Cast<APlayerController>(P->GetController()); PC && !PC->bShowMouseCursor)
+		{
+			PC->SetShowMouseCursor(true);
+		}
+	}
 }
 
-void UCoHStoryComponent::ClosePage() { if (Panel.IsValid()) Panel->Hide(); }
-bool UCoHStoryComponent::PickOption(int32 Index) { return Panel.IsValid() && Panel->Pick(Index); }
+void UCoHStoryComponent::ClosePage()
+{
+	if (Panel.IsValid()) Panel->Hide();
+}
 
 FCoHContactState& UCoHStoryComponent::ContactState(const FString& Id)
 {
@@ -2221,6 +2407,23 @@ void UCoHStoryComponent::ServerChoose_Implementation(const FString& Action)
 	else if (Verb == TEXT("turnin")) TurnIn(A1);
 	else if (Verb == TEXT("abandon")) Abandon(A1);
 	else if (Verb == TEXT("store")) OpenContactStore(A1);
+	else if (Verb == TEXT("about"))
+	{
+		if (const UCoHStory* S = UCoHStory::Get(this))
+		{
+			if (const FCoHStoryContact* C = S->Contact(A1))
+			{
+				FCoHDialogPage Page;
+				Page.Title = C->Profession.IsEmpty() ? C->Name : FString::Printf(TEXT("%s, %s"), *C->Name, *C->Profession);
+				Page.Body = Fill(C->Description.IsEmpty() ? TEXT("No dossier available.") : C->Description, C);
+				Page.SpeakerKey = C->Id;
+				Page.SpeakerModel = C->Model;
+				Page.Labels = { TEXT("Ask about available missions"), TEXT("Leave") };
+				Page.Actions = { TEXT("talk|") + A1, TEXT("close") };
+				Show(Page);
+			}
+		}
+	}
 	else if (Verb == TEXT("tfstart") || Verb == TEXT("tfaccept") || Verb == TEXT("tfturnin"))
 	{
 		const UCoHStory* S = UCoHStory::Get(this);
@@ -2289,7 +2492,7 @@ bool UCoHStoryComponent::Available(const FCoHStoryTask& T) const
 	const UCoHStory* S = UCoHStory::Get(this);
 	const int32 Lv = HeroLevel();
 	if (Lv < T.MinLevel || Lv > T.MaxLevel) return false;
-	if (T.Type == TEXT("deliver") && !S->Contact(T.DeliverContact) && !S->Person(T.DeliverNpc)) return false;
+	if (T.Type == TEXT("deliver") && T.Arc.IsEmpty() && !S->Contact(T.DeliverContact) && !S->Person(T.DeliverNpc)) return false;
 	if (T.Type == TEXT("visit")) { FVector P; if (!S->VisitPoint(T.VisitLocation, P)) return false; }
 	return T.Type == TEXT("mission") || T.Type == TEXT("killx") || T.Type == TEXT("deliver") || T.Type == TEXT("visit");
 }
@@ -2364,7 +2567,24 @@ TArray<FString> UCoHStoryComponent::Offers(const FCoHStoryContact& C) const
 		if (!Arc || Lv < Arc->MinLevel || Lv > Arc->MaxLevel) continue;
 		for (const FString& E : Arc->Episodes)
 		{
-			if (P->Done.Contains(E)) continue;
+			if (P->Done.Contains(E))
+			{
+				// Walk completed compound chain steps so interrupted chains can resume.
+				FString Cur = E;
+				bool bResumed = false;
+				while (const FCoHStoryTask* CT = S->Task(Cur))
+				{
+					if (!CT->bAutoNext || CT->Next.IsEmpty()) break;
+					Cur = CT->Next;
+					if (P->Done.Contains(Cur)) continue;
+					if (Active(Cur)) { bResumed = true; break; }
+					Consider(Cur);
+					bResumed = true;
+					break;
+				}
+				if (bResumed) break;
+				continue;
+			}
 			if (Active(E)) break;
 			Consider(E);
 			break;           // only the arc's next episode
@@ -2398,11 +2618,12 @@ void UCoHStoryComponent::TalkTo(const FString& ContactId)
 	for (FCoHTaskState& T : P->Tasks)
 	{
 		const FCoHStoryTask* D = S->Task(T.Task);
-		if (D && !T.bComplete && D->Type == TEXT("deliver") && D->DeliverContact == ContactId && T.Contact != ContactId)
+		if (D && !T.bComplete && D->Type == TEXT("deliver") && D->DeliverContact == ContactId)
 		{
 			const FString Id = T.Task;      // CompleteTask changes the list
+			const FString CompleteText = D->Complete;
 			CompleteTask(Id, FString());
-			Page.Body = Fill(D->Complete.IsEmpty() ? TEXT("Thank you, {HeroName}.") : D->Complete, C);
+			Page.Body = Fill(CompleteText.IsEmpty() ? TEXT("Thank you, {HeroName}.") : CompleteText, C);
 			Page.Labels = { TEXT("Continue") }; Page.Actions = { TEXT("talk|") + ContactId };
 			ShowContact(Page, *C);
 			return;
@@ -2603,6 +2824,8 @@ void UCoHStoryComponent::ShowTask(const FString& TaskId, const FString& ContactI
 	if (!C || !T) return;
 	FCoHDialogPage Page;
 	Page.Title = C->Name;
+	Page.SpeakerKey = C->Id;
+	Page.SpeakerModel = C->Model;
 	Page.Body = Fill(T->Intro.IsEmpty() ? T->Active : T->Intro, C);
 	if (!T->Arc.IsEmpty()) if (const FCoHStoryArc* A = S->Arc(T->Arc)) Page.Title += FString::Printf(TEXT("  (story arc: %s)"), *A->Name);
 	Page.Labels = { Fill(T->Accept.IsEmpty() ? TEXT("Accept") : T->Accept, C), TEXT("Back") };
@@ -2627,7 +2850,7 @@ void UCoHStoryComponent::Refresh(FCoHTaskState& St) const
 	if (St.Needed > 0) St.Text += FString::Printf(TEXT(" (%d/%d)"), St.Progress, St.Needed);
 }
 
-void UCoHStoryComponent::Accept(const FString& TaskId, const FString& ContactId)
+void UCoHStoryComponent::Accept(const FString& TaskId, const FString& ContactId, bool bFromChain)
 {
 	const UCoHStory* S = UCoHStory::Get(this);
 	FCoHStoryProgress* P = Story();
@@ -2635,7 +2858,7 @@ void UCoHStoryComponent::Accept(const FString& TaskId, const FString& ContactId)
 	const FCoHStoryTask* T = S ? S->Task(TaskId) : nullptr;
 	if (!P || !T) return;
 	// accepted from a contact window: it has to be on offer (compound parts come from CompleteTask)
-	if (C && !C->bTaskForce && LastContact == ContactId && !Offers(*C).Contains(TaskId) && !P->Tasks.ContainsByPredicate([&](const FCoHTaskState& X) { return X.Task == TaskId; }))
+	if (!bFromChain && C && !C->bTaskForce && LastContact == ContactId && !Offers(*C).Contains(TaskId) && !P->Tasks.ContainsByPredicate([&](const FCoHTaskState& X) { return X.Task == TaskId; }))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("CoH story: %s is not on offer from %s"), *TaskId, *ContactId);
 		return;
@@ -2660,7 +2883,11 @@ void UCoHStoryComponent::Accept(const FString& TaskId, const FString& ContactId)
 		return;
 	}
 	Save();
-	if (C)
+	if (bFromChain)
+	{
+		Say(FString::Printf(TEXT("New objective: %s"), *St.Text), FLinearColor(0.55f, 0.85f, 1.f));
+	}
+	else if (C)
 	{
 		FCoHDialogPage Page;
 		Page.Title = C->Name;
@@ -2694,7 +2921,7 @@ void UCoHStoryComponent::CompleteTask(const FString& TaskId, const FString& Mess
 		const FString Contact = P->Tasks[Idx].Contact;
 		P->Done.AddUnique(TaskId);
 		P->Tasks.RemoveAt(Idx);
-		Accept(T->Next, Contact);
+		Accept(T->Next, Contact, true);
 		return;
 	}
 	FCoHTaskState& St = P->Tasks[Idx];
@@ -2839,12 +3066,109 @@ void UCoHStoryComponent::Abandon(const FString& TaskId)
 
 void UCoHStoryComponent::ShowContact(FCoHDialogPage& Page, const FCoHStoryContact& C)
 {
+	Page.SpeakerKey = C.Id;
+	Page.SpeakerModel = C.Model;
+	if (!C.Description.IsEmpty() && !Page.Actions.Contains(TEXT("about|") + C.Id))
+	{
+		const int32 CloseAt = Page.Actions.IndexOfByKey(TEXT("close"));
+		const int32 At = CloseAt == INDEX_NONE ? Page.Actions.Num() : CloseAt;
+		Page.Labels.Insert(TEXT("Ask about this contact"), At);
+		Page.Actions.Insert(TEXT("about|") + C.Id, At);
+	}
 	if (C.Stores.Num() && UCoHEnhancements::Of(GetOwner()))
 	{
-		const int32 At = FMath::Max(0, Page.Actions.IndexOfByKey(TEXT("close")));
+		const int32 CloseAt = Page.Actions.IndexOfByKey(TEXT("close"));
+		const int32 At = CloseAt == INDEX_NONE ? Page.Actions.Num() : CloseAt;
 		Page.Labels.Insert(TEXT("Store"), At); Page.Actions.Insert(TEXT("store|") + C.Id, At);
 	}
 	Show(Page);
+}
+
+UTextureRenderTarget2D* UCoHStoryComponent::CaptureSpeakerPortrait(const FString& SpeakerKey, const FString& SpeakerModel)
+{
+	UWorld* W = GetWorld();
+	if (!W) return nullptr;
+
+	ACoHStoryNPC* TargetNPC = nullptr;
+	float BestDistSq = 1500.f * 1500.f;
+	const FVector MyLoc = GetOwner() ? GetOwner()->GetActorLocation() : FVector::ZeroVector;
+	for (TActorIterator<ACoHStoryNPC> It(W); It; ++It)
+	{
+		ACoHStoryNPC* NPC = *It;
+		if (!NPC || !NPC->Mesh || !NPC->Mesh->GetSkeletalMeshAsset()) continue;
+		if (!SpeakerKey.IsEmpty() && NPC->Key.Equals(SpeakerKey, ESearchCase::IgnoreCase))
+		{
+			TargetNPC = NPC;
+			break;
+		}
+		if (!SpeakerModel.IsEmpty() && NPC->Model.Equals(SpeakerModel, ESearchCase::IgnoreCase))
+		{
+			const float D2 = FVector::DistSquared(NPC->GetActorLocation(), MyLoc);
+			if (D2 < BestDistSq) { BestDistSq = D2; TargetNPC = NPC; }
+		}
+	}
+	if (!TargetNPC) return nullptr;
+
+	if (!PortraitRT)
+	{
+		PortraitRT = NewObject<UTextureRenderTarget2D>(this, TEXT("CoHContactPortraitRT"));
+		if (!PortraitRT) return nullptr;
+		PortraitRT->ClearColor = FLinearColor(0.0f, 0.38f, 0.78f, 1.f);
+		PortraitRT->InitCustomFormat(256, 256, PF_B8G8R8A8, false);
+		PortraitRT->UpdateResourceImmediate(true);
+	}
+
+	USkeletalMeshComponent* MeshComp = TargetNPC->Mesh;
+	FVector Focus = MeshComp->GetBoneLocation(TEXT("HEAD"));
+	if (Focus.IsNearlyZero())
+	{
+		Focus = MeshComp->Bounds.Origin + FVector(0.f, 0.f, MeshComp->Bounds.BoxExtent.Z * 0.50f);
+	}
+	else
+	{
+		Focus.Z -= 8.f; // frame chin-to-shoulders CoH bust portrait
+	}
+
+	const FVector Fwd = TargetNPC->GetActorForwardVector().GetSafeNormal();
+	const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+	const FVector CamLoc = Focus + Fwd * 92.f + Right * 4.f + FVector(0.f, 0.f, 4.f);
+	const FRotator CamRot = (Focus - CamLoc).Rotation();
+
+	USceneCaptureComponent2D* Cap = NewObject<USceneCaptureComponent2D>(TargetNPC);
+	UPointLightComponent* KeyLight = NewObject<UPointLightComponent>(TargetNPC);
+	if (Cap)
+	{
+		Cap->bCaptureEveryFrame = false;
+		Cap->bCaptureOnMovement = false;
+		Cap->TextureTarget = PortraitRT;
+		Cap->FOVAngle = 30.f;
+		Cap->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+		Cap->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+		Cap->ShowOnlyComponents.Add(MeshComp);
+		Cap->ShowFlags.SetAtmosphere(false);
+		Cap->ShowFlags.SetFog(false);
+		Cap->SetWorldLocationAndRotation(CamLoc, CamRot);
+		Cap->RegisterComponent();
+	}
+	if (KeyLight)
+	{
+		KeyLight->SetIntensity(2800.f);
+		KeyLight->SetLightColor(FColor(235, 245, 255));
+		KeyLight->SetAttenuationRadius(450.f);
+		KeyLight->CastShadows = false;
+		KeyLight->SetWorldLocation(CamLoc + Right * 28.f + FVector(0.f, 0.f, 18.f));
+		KeyLight->RegisterComponent();
+	}
+	if (Cap)
+	{
+		Cap->CaptureScene();
+		Cap->DestroyComponent();
+	}
+	if (KeyLight)
+	{
+		KeyLight->DestroyComponent();
+	}
+	return PortraitRT;
 }
 
 void UCoHStoryComponent::OpenContactStore(const FString& ContactId)
@@ -2872,7 +3196,9 @@ void UCoHStoryComponent::TalkToPerson(const FString& PersonId)
 	const FCoHStoryPerson* Who = S ? S->Person(PersonId) : nullptr;
 	if (!Who || !P) return;
 	FCoHDialogPage Page;
-	Page.Title = Who->Name;
+	Page.Title = Who->Name.IsEmpty() ? Who->Id : Who->Name;
+	Page.SpeakerKey = Who->Id;
+	Page.SpeakerModel = Who->Model;
 	Page.Body = Fill(Who->Line.IsEmpty() ? TEXT("Hello there.") : Who->Line);
 	FString TFLine;
 	if (TaskForceDelivery(PersonId, TFLine)) Page.Body = TFLine;
@@ -2910,12 +3236,19 @@ void UCoHStoryComponent::OnVillainDefeated(AActor* Hero, AActor* Villain)
 	if (!P || !E || !S) return;
 	bool bChanged = false;
 	TArray<FString> Finished;
+	const UCoHGameRules* GR = UCoHGameRules::Get(Hero);
 	for (FCoHTaskState& St : P->Tasks)
 	{
 		const FCoHStoryTask* T = S->Task(St.Task);
 		if (!T || St.bComplete || T->Type != TEXT("killx")) continue;
-		// the group (VillainType) and, if the task names one, the zone
-		if (!T->KillGroup.IsEmpty() && !E->Faction.Equals(T->KillGroup, ESearchCase::IgnoreCase) && !E->Faction.Contains(T->KillGroup)) continue;
+		// Match villain group (Faction), specific villain def (Villain), or kit group fallback
+		bool bGroupMatch = T->KillGroup.IsEmpty()
+			|| E->Faction.Equals(T->KillGroup, ESearchCase::IgnoreCase) || E->Faction.Contains(T->KillGroup)
+			|| E->Villain.Equals(T->KillGroup, ESearchCase::IgnoreCase) || E->Villain.Contains(T->KillGroup);
+		if (!bGroupMatch && GR)
+			if (const FCoHKitVillain* K = GR->Kit(T->KillGroup); K && !K->Group.IsEmpty())
+				bGroupMatch = E->Faction.Equals(K->Group, ESearchCase::IgnoreCase) || E->Faction.Contains(K->Group);
+		if (!bGroupMatch) continue;
 		if (!T->KillZone.IsEmpty() && T->KillZone != S->ZoneAt(Hero, E->GetActorLocation())) continue;
 		St.Progress = FMath::Min(St.Progress + 1, St.Needed);
 		Me->Refresh(St);
@@ -2981,4 +3314,83 @@ static FAutoConsoleCommandWithWorldAndArgs GCoHStoryTalkCommand(
 			}
 			if (KV.Key.Contains(Args[0]) || KV.Value.Name.Contains(Args[0])) { C->TalkTo(KV.Key); return; }
 		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GCoHStoryAuditCommand(
+	TEXT("coh.Story.Audit"),
+	TEXT("Host only: validate all story arcs, tasks, chains, indoor maps, and villain groups against live UCoHStory / UCoHGameRules data."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+	{
+		const UCoHStory* S = UCoHStory::Get(World);
+		const UCoHGameRules* GR = UCoHGameRules::Get(World);
+		if (!S || !S->IsLoaded())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("CoH story audit: story data not loaded"));
+			return;
+		}
+		int32 Blockers = 0, MissingPickMap = 0, EmptyRoll = 0;
+		for (const auto& AKV : S->Arcs)
+		{
+			const FCoHStoryArc& Arc = AKV.Value;
+			bool bArcBlocked = Arc.Episodes.Num() == 0;
+			auto FailArc = [&](const FString& Why)
+			{
+				bArcBlocked = true;
+				UE_LOG(LogTemp, Warning, TEXT("CoH story audit BLOCKER [%s]: %s"), *AKV.Key, *Why);
+			};
+			for (int32 i = 0; i < Arc.Episodes.Num(); ++i)
+			{
+				FString Cur = Arc.Episodes[i];
+				TSet<FString> Seen;
+				int32 Guard = 0;
+				while (!Cur.IsEmpty())
+				{
+					if (Seen.Contains(Cur) || ++Guard > 20) { FailArc(FString::Printf(TEXT("cycle/long chain at %s"), *Cur)); break; }
+					Seen.Add(Cur);
+					const FCoHStoryTask* T = S->Task(Cur);
+					if (!T) { FailArc(FString::Printf(TEXT("missing task %s"), *Cur)); break; }
+					if (T->Type == TEXT("visit"))
+					{
+						FVector VPos;
+						if (!S->VisitPoint(T->VisitLocation, VPos)) FailArc(FString::Printf(TEXT("%s missing visit %s"), *Cur, *T->VisitLocation));
+					}
+					else if (T->Type == TEXT("deliver"))
+					{
+						if (T->Arc.IsEmpty() && !S->Contact(T->DeliverContact) && !S->Person(T->DeliverNpc))
+							FailArc(FString::Printf(TEXT("%s missing deliver target"), *Cur));
+					}
+					else if (T->Type != TEXT("mission") && T->Type != TEXT("killx"))
+					{
+						FailArc(FString::Printf(TEXT("%s unknown type %s"), *Cur, *T->Type));
+					}
+					Cur = (T->bAutoNext && !T->Next.IsEmpty()) ? T->Next : FString();
+				}
+			}
+			if (bArcBlocked) ++Blockers;
+		}
+		TMap<FString, bool> MapCache, RollCache;
+		for (const auto& TKV : S->Tasks)
+		{
+			const FCoHStoryTask& T = TKV.Value;
+			if (T.Type == TEXT("mission"))
+			{
+				const int32 Lv = FMath::Clamp((T.MinLevel + T.MaxLevel) / 2, 1, 50);
+				const FString MapKey = T.MapSet.IsEmpty()
+					? FString::Printf(TEXT("%s|%d|%d"), *T.MissionGroup.ToLower(), Lv, T.MapLength)
+					: FString::Printf(TEXT("#%s|%d"), *T.MapSet.ToLower(), T.MapLength);
+				bool* bHasMap = MapCache.Find(MapKey);
+				if (!bHasMap) bHasMap = &MapCache.Add(MapKey, S->PickMap(T, Lv) != nullptr);
+				if (!*bHasMap) ++MissingPickMap;
+				if (GR)
+				{
+					const FString G = T.MissionGroup.IsEmpty() ? TEXT("Hellions") : T.MissionGroup;
+					const FString RollKey = G.ToLower() + TEXT("|") + FString::FromInt(Lv);
+					bool* bHasRoll = RollCache.Find(RollKey);
+					if (!bHasRoll) bHasRoll = &RollCache.Add(RollKey, CoHStoryRoll(GR, G, TEXT("Minion"), Lv).Num() > 0);
+					if (!*bHasRoll) ++EmptyRoll;
+				}
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("CoH story audit: %d arcs (%d blockers), %d contacts, %d tasks, %d indoor maps (missing_map=%d, empty_roll_fallback=%d)"),
+			S->Arcs.Num(), Blockers, S->Contacts.Num(), S->Tasks.Num(), S->Maps.Num(), MissingPickMap, EmptyRoll);
 	}));

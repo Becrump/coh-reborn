@@ -10,6 +10,11 @@
 
 #include "CoreMinimal.h"
 #include "Fonts/SlateFontInfo.h"
+#include "Framework/SlateDelegates.h"
+#include "Layout/Margin.h"
+#include "Styling/SlateColor.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Widgets/SCompoundWidget.h"
 
 struct FSlateBrush;
 class FSlateWindowElementList;
@@ -116,4 +121,58 @@ private:
 	TArray<FItem> Items;
 	TArray<FBox2f> Clips;
 	int32 CurrentClip = INDEX_NONE;
+};
+
+namespace CoHUI
+{
+	COHREBORN_API FSlateFontInfo Font(float PixelSize = 14.f, bool bBold = false);
+	COHREBORN_API FSlateFontInfo TitleFont(float PixelSize = 16.f);
+	COHREBORN_API FLinearColor FrameTint();
+	COHREBORN_API FLinearColor TitleTint();
+	COHREBORN_API FLinearColor ButtonTint(bool bActive = false);
+	COHREBORN_API FLinearColor CloseButtonTint();
+	COHREBORN_API TSharedRef<SWidget> MakeButton(const TAttribute<FText>& Label, FOnClicked OnClicked,
+		TAttribute<FSlateColor> Tint = FSlateColor(FLinearColor(0.14f, 0.28f, 0.52f, 0.92f)),
+		float FontPx = 13.f, FMargin Pad = FMargin(8.f, 3.f));
+}
+
+/** Shared draggable City of Heroes window frame (authentic chrome/blue border, title bar & persisted drag offset). */
+class COHREBORN_API SCoHWindow : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SCoHWindow)
+		: _bDraggable(true)
+		, _bShowClose(false)
+		, _ContentPadding(FMargin(12.f, 8.f, 12.f, 12.f))
+	{}
+		SLATE_ATTRIBUTE(FText, Title)
+		SLATE_ARGUMENT(FString, WindowKey)
+		SLATE_ARGUMENT(bool, bDraggable)
+		SLATE_ARGUMENT(bool, bShowClose)
+		SLATE_EVENT(FSimpleDelegate, OnClose)
+		SLATE_ARGUMENT(FMargin, ContentPadding)
+		SLATE_DEFAULT_SLOT(FArguments, Content)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Culling,
+		FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool bParentEnabled) const override;
+	virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual FReply OnMouseButtonUp(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual FReply OnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event) override;
+
+private:
+	static constexpr float HeaderHeight = 28.f;
+	FString WindowKey;
+	bool bDraggable = true;
+	bool bDragging = false;
+	FVector2D DragOffset = FVector2D::ZeroVector;
+	FVector2D LastMouseScreen = FVector2D::ZeroVector;
+	FSimpleDelegate OnClose;
+	uint32 FrameColor = 0x3399ffff;
+	uint32 BackColor = 0x051026e6;
+
+	void ApplyTransform();
+	void LoadOffset();
+	void SaveOffset() const;
 };

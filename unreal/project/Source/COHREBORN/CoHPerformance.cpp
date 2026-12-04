@@ -1,5 +1,7 @@
 #include "CoHPerformance.h"
 #include "CoHLifeManager.h"
+#include "CoHStationLamp.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LocalLightComponent.h"
 #include "Engine/Engine.h"
@@ -33,6 +35,8 @@ static const TCHAR* CoHPerfSection = TEXT("CoH.CitySettings");
 static const FName CoHPerfShadowTag(TEXT("CoHPerfShadowOff"));
 static constexpr float CoHPerfMeshSmallRadius = 2000.f;   // 20 m: trees and props, not buildings
 static bool GCoHPerfDetected = false;
+static int32 GCoHPerfLampOverride = -1;
+static int32 GCoHPerfPropOverride = -1;
 
 // ---------------------------------------------------------------- settings
 
@@ -43,57 +47,130 @@ static int32 CoHPerfReadLevel(const TCHAR* Key)
 	return FMath::Clamp(Level, 0, 3);
 }
 
-int32 UCoHPerformance::LampLevel() { return CoHPerfReadLevel(TEXT("LampLights")); }
-int32 UCoHPerformance::PropLevel() { return CoHPerfReadLevel(TEXT("PropDistance")); }
+int32 UCoHPerformance::LampLevel() { return GCoHPerfLampOverride >= 0 ? GCoHPerfLampOverride : CoHPerfReadLevel(TEXT("LampLights")); }
+int32 UCoHPerformance::PropLevel() { return GCoHPerfPropOverride >= 0 ? GCoHPerfPropOverride : CoHPerfReadLevel(TEXT("PropDistance")); }
 
 void UCoHPerformance::SetLampLevel(UWorld* World, int32 Level)
 {
+	GCoHPerfLampOverride = -1;
 	GConfig->SetInt(CoHPerfSection, TEXT("LampLights"), FMath::Clamp(Level, 0, 3), GGameUserSettingsIni);
 	if (UCoHPerformance* Self = World ? World->GetSubsystem<UCoHPerformance>() : nullptr) Self->ApplyToWorld();
 }
 
 void UCoHPerformance::SetPropLevel(UWorld* World, int32 Level)
 {
+	GCoHPerfPropOverride = -1;
 	GConfig->SetInt(CoHPerfSection, TEXT("PropDistance"), FMath::Clamp(Level, 0, 3), GGameUserSettingsIni);
 	if (UCoHPerformance* Self = World ? World->GetSubsystem<UCoHPerformance>() : nullptr) Self->ApplyToWorld();
 }
 
-static void CoHPerfSetDensity(UWorld* World, float Crowd, float Traffic)
+static void CoHPerfSetDensity(UWorld* World, float Crowd, float Traffic, bool bSave)
 {
 	if (World)
 		for (TActorIterator<ACoHLifeManager> It(World); It; ++It) { It->CrowdDensity = Crowd; It->TrafficDensity = Traffic; }
-	GConfig->SetFloat(CoHPerfSection, TEXT("CrowdDensity"), Crowd, GGameUserSettingsIni);
-	GConfig->SetFloat(CoHPerfSection, TEXT("TrafficDensity"), Traffic, GGameUserSettingsIni);
+	if (bSave)
+	{
+		GConfig->SetFloat(CoHPerfSection, TEXT("CrowdDensity"), Crowd, GGameUserSettingsIni);
+		GConfig->SetFloat(CoHPerfSection, TEXT("TrafficDensity"), Traffic, GGameUserSettingsIni);
+	}
 }
 
-/** settings Unreal will not take from Scalability.ini, set from the chosen levels:
- *  Nanite detail follows view distance, the ray tracing scene only at Cinematic lighting */
+/** settings Unreal will not take from Scalability.ini (or that need runtime priority), set from the chosen levels:
+ *  Nanite detail and skinning screen-size cull follow view distance; VSM follows shadows; ray tracing only at Cinematic */
 static void CoHPerfApplyCodeCVars()
 {
 	UGameUserSettings* S = UGameUserSettings::GetGameUserSettings();
 	if (!S) return;
-	static const int32 PixelsPerEdge[] = {4, 2, 1, 1, 1};
-	if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge")))
-		V->Set(PixelsPerEdge[FMath::Clamp(S->GetViewDistanceQuality(), 0, 4)], ECVF_SetByGameSetting);
-	if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Enable")))
-		V->Set(S->GetGlobalIlluminationQuality() >= 4 ? 1 : 0, ECVF_SetByGameSetting);
-	UE_LOG(LogTemp, Display, TEXT("CoH graphics: view distance %d, lighting %d -> r.Nanite.MaxPixelsPerEdge %d, r.RayTracing.Enable %d"),
-		S->GetViewDistanceQuality(), S->GetGlobalIlluminationQuality(),
-		PixelsPerEdge[FMath::Clamp(S->GetViewDistanceQuality(), 0, 4)], S->GetGlobalIlluminationQuality() >= 4 ? 1 : 0);
+	static const int32 PixelsPerEdge[] = {4, 2, 2, 1, 1};
+	static const float SkinMinScreen[] = {0.25f, 0.18f, 0.12f, 0.08f, 0.05f};
+	const int32 VD = FMath::Clamp(S->GetViewDistanceQuality(), 0, 4);
+	const int32 GI = S->GetGlobalIlluminationQuality();
+	const int32 Sh = S->GetShadowQuality();
+
+	const FCoHGpuInfo Gpu = QueryGpu();
+	const double VramGB = Gpu.bValid ? CoHPerfGB(Gpu.DedicatedBytes) : 8.0;
+	const bool bTightVram = VramGB < 10.5;
+
+	auto SetCVarInt = [](const TCHAR* Name, int32 Val)
+	{
+		if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+			V->Set(Val, ECVF_SetByGameSetting);
+	};
+	auto SetCVarFloat = [](const TCHAR* Name, float Val)
+	{
+		if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+			V->Set(Val, ECVF_SetByGameSetting);
+	};
+
+	IConsoleVariable* NaniteVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite.MaxPixelsPerEdge"));
+	if (NaniteVar) NaniteVar->Set(PixelsPerEdge[VD], ECVF_SetByGameSetting);
+	IConsoleVariable* RtVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Enable"));
+	if (RtVar) RtVar->Set((!bTightVram && GI >= 4) ? 1 : 0, ECVF_SetByGameSetting);
+	IConsoleVariable* VsmVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.Enable"));
+	if (VsmVar) VsmVar->Set((!bTightVram && Sh >= 3) ? 1 : 0, ECVF_SetByGameSetting);
+	IConsoleVariable* SkinVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Skinning.DefaultAnimationMinScreenSize"));
+	if (SkinVar) SkinVar->Set(SkinMinScreen[VD], ECVF_SetByGameSetting);
+	if (IConsoleVariable* AaVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
+		AaVar->Set(4, ECVF_SetByGameSetting);
+
+	// Strict VRAM guardrails for 19-zone open world (L_ParagonCity) so 8 GB GPUs never overflow VRAM!
+	if (bTightVram)
+	{
+		const int32 TexPoolMB = VramGB < 6.0 ? 1000 : 1800;
+		const int32 NanitePoolMB = VramGB < 6.0 ? 320 : 512;
+		SetCVarInt(TEXT("r.Streaming.PoolSize"), TexPoolMB);
+		SetCVarInt(TEXT("r.Streaming.UseFixedPoolSize"), 1);
+		SetCVarInt(TEXT("r.Streaming.MaxTempMemoryAllowed"), 128);
+		SetCVarInt(TEXT("r.Nanite.Streaming.StreamingPoolSize"), NanitePoolMB);
+		SetCVarInt(TEXT("r.Lumen.HardwareRayTracing"), 0);
+		SetCVarInt(TEXT("r.LumenScene.SurfaceCache.AtlasSize"), 2048);
+		SetCVarFloat(TEXT("r.VT.PoolSizeScale"), 0.5f);
+		SetCVarInt(TEXT("r.RayTracing.Geometry.StaticMeshes"), 0);
+		SetCVarInt(TEXT("r.RayTracing.Geometry.InstancedStaticMeshes"), 0);
+		SetCVarInt(TEXT("r.RayTracing.Geometry.SkeletalMeshes"), 0);
+		SetCVarInt(TEXT("r.RayTracing.Culling"), 1);
+		SetCVarFloat(TEXT("r.RayTracing.Culling.Radius"), 8000.f);
+	}
+	if (S->GetScreenResolution().X > 1920 && VD <= 2)
+	{
+		static const float ScreenPctCap[] = {60.f, 67.f, 75.f};
+		if (IConsoleVariable* SpVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage")))
+		{
+			const float Cap = ScreenPctCap[VD];
+			if (SpVar->GetFloat() > Cap) SpVar->Set(Cap, ECVF_SetByGameSetting);
+		}
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("CoH graphics: view distance %d, shadow %d, lighting %d -> r.Nanite.MaxPixelsPerEdge %d, r.Shadow.Virtual.Enable %d, r.RayTracing.Enable %d, r.Skinning.DefaultAnimationMinScreenSize %.2f"),
+		VD, Sh, GI,
+		NaniteVar ? NaniteVar->GetInt() : -1,
+		VsmVar ? VsmVar->GetInt() : -1,
+		RtVar ? RtVar->GetInt() : -1,
+		SkinVar ? SkinVar->GetFloat() : -1.f);
 }
 
 /** lamps, trees and city life that go with a quality level */
-static void CoHPerfApplyDerived(UWorld* World, int32 Quality)
+static void CoHPerfApplyDerived(UWorld* World, int32 Quality, bool bSave)
 {
-	static const float Crowd[] = {.35f, .65f, 1.f, 1.f};
-	static const float Traffic[] = {.4f, .7f, 1.f, 1.f};
+	static const float Crowd[] = {.30f, .50f, .70f, 1.f};
+	static const float Traffic[] = {.35f, .60f, .80f, 1.f};
 	static const int32 Lamps[] = {1, 1, 2, 3};
 	static const int32 Props[] = {0, 1, 2, 3};
 	Quality = FMath::Clamp(Quality, 0, 3);
 	CoHPerfApplyCodeCVars();
-	CoHPerfSetDensity(World, Crowd[Quality], Traffic[Quality]);
-	GConfig->SetInt(CoHPerfSection, TEXT("LampLights"), Lamps[Quality], GGameUserSettingsIni);
-	GConfig->SetInt(CoHPerfSection, TEXT("PropDistance"), Props[Quality], GGameUserSettingsIni);
+	CoHPerfSetDensity(World, Crowd[Quality], Traffic[Quality], bSave);
+	if (bSave)
+	{
+		GCoHPerfLampOverride = -1;
+		GCoHPerfPropOverride = -1;
+		GConfig->SetInt(CoHPerfSection, TEXT("LampLights"), Lamps[Quality], GGameUserSettingsIni);
+		GConfig->SetInt(CoHPerfSection, TEXT("PropDistance"), Props[Quality], GGameUserSettingsIni);
+	}
+	else
+	{
+		GCoHPerfLampOverride = Lamps[Quality];
+		GCoHPerfPropOverride = Props[Quality];
+	}
 	if (UCoHPerformance* Self = World ? World->GetSubsystem<UCoHPerformance>() : nullptr)
 		Self->ApplyToWorld();
 }
@@ -107,7 +184,7 @@ void UCoHPerformance::ApplyPreset(UWorld* World, int32 Quality, bool bSave)
 		S->ApplyNonResolutionSettings();
 		if (bSave) S->SaveSettings();
 	}
-	CoHPerfApplyDerived(World, Quality);
+	CoHPerfApplyDerived(World, Quality, bSave);
 	if (bSave) GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -188,16 +265,25 @@ int32 UCoHPerformance::AutoDetect(UWorld* World)
 		S->SetGlobalIlluminationQuality(FMath::Min(S->GetGlobalIlluminationQuality(), 1));
 		S->SetReflectionQuality(FMath::Min(S->GetReflectionQuality(), 1));
 		S->SetShadowQuality(FMath::Min(S->GetShadowQuality(), 1));
+		S->SetViewDistanceQuality(FMath::Min(S->GetViewDistanceQuality(), 1));
+		S->SetVisualEffectQuality(FMath::Min(S->GetVisualEffectQuality(), 1));
+		S->SetFoliageQuality(FMath::Min(S->GetFoliageQuality(), 1));
 	}
 	else if (Gpu.bValid && VramGB < 10.0)
 	{
 		Quality = FMath::Min(Quality, 2);                    // High is the 8 GB preset
-		if (S->GetOverallScalabilityLevel() == 3) S->SetOverallScalabilityLevel(2);
+		S->SetViewDistanceQuality(FMath::Min(S->GetViewDistanceQuality(), 2));
+		S->SetShadowQuality(FMath::Min(S->GetShadowQuality(), 2));
+		S->SetGlobalIlluminationQuality(FMath::Min(S->GetGlobalIlluminationQuality(), 2));
+		S->SetReflectionQuality(FMath::Min(S->GetReflectionQuality(), 2));
+		S->SetTextureQuality(FMath::Min(S->GetTextureQuality(), 2));
+		S->SetVisualEffectQuality(FMath::Min(S->GetVisualEffectQuality(), 2));
+		S->SetFoliageQuality(FMath::Min(S->GetFoliageQuality(), 2));
 	}
 	S->ApplyNonResolutionSettings();
 	S->ApplyResolutionSettings(false);
 	S->SaveSettings();
-	CoHPerfApplyDerived(World, Quality);
+	CoHPerfApplyDerived(World, Quality, true);
 	GConfig->Flush(false, GGameUserSettingsIni);
 	UE_LOG(LogTemp, Display, TEXT("CoH graphics auto-detect: %s, %.1f GB VRAM, CPU score %.0f, GPU score %.0f -> quality %d"),
 		*Gpu.Name, VramGB, S->GetLastCPUBenchmarkResult(), S->GetLastGPUBenchmarkResult(), Quality);
@@ -221,18 +307,27 @@ void UCoHPerformance::OnWorldBeginPlay(UWorld& InWorld)
 	Super::OnWorldBeginPlay(InWorld);
 	UWorld* World = &InWorld;
 
+	bool bAppliedCVars = false;
 	if (!GCoHPerfDetected)
 	{
 		GCoHPerfDetected = true;
 		int32 Forced = -1;
 		if (FParse::Value(FCommandLine::Get(), TEXT("cohquality="), Forced))
+		{
 			ApplyPreset(World, Forced, false);              // test runs leave the player's settings alone
+			bAppliedCVars = true;
+		}
 		else if (UGameUserSettings* S = UGameUserSettings::GetGameUserSettings())
+		{
 			if (S->GetLastCPUBenchmarkResult() < 0.f)       // never measured: first start on this PC
+			{
 				AutoDetect(World);
-			else
-				CoHPerfApplyCodeCVars();                     // saved settings: Nanite / ray tracing to match
+				bAppliedCVars = true;
+			}
+		}
 	}
+	if (!bAppliedCVars)
+		CoHPerfApplyCodeCVars();                     // saved settings / subsequent PIE runs: Nanite, VSM, skinning, RT to match
 
 	if (!LevelAddedHandle.IsValid())
 	{
@@ -272,19 +367,39 @@ void UCoHPerformance::OnLevelAdded(ULevel* Level, UWorld* InWorld)
 
 void UCoHPerformance::ApplyToWorld()
 {
+	for (auto It = OriginalCull.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid()) It.RemoveCurrent();
+	}
+	for (auto It = OriginalSkinnedCull.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid()) It.RemoveCurrent();
+	}
 	if (UWorld* World = GetWorld())
 		for (ULevel* Level : World->GetLevels())
 			ApplyToLevel(Level);
+	UE_LOG(LogTemp, Display, TEXT("CoH perf: applied lamps %d, props %d -> %d static ISMs, %d skinned ISMs"),
+		LampLevel(), PropLevel(), OriginalCull.Num(), OriginalSkinnedCull.Num());
 }
 
 static void CoHPerfApplyLamp(ULocalLightComponent* Light, int32 Level)
 {
-	static const float Distance[] = {0.f, 4000.f, 10000.f, 0.f};
+	static const float Distance[] = {0.f, 3500.f, 7500.f, 12000.f};
 	const bool bHadShadows = Light->CastShadows || Light->ComponentTags.Contains(CoHPerfShadowTag);
-	const bool bShadows = bHadShadows && Level >= 2;
-	Light->SetVisibility(Level > 0);
-	Light->MaxDrawDistance = Distance[Level];
-	Light->MaxDistanceFadeRange = Distance[Level] > 0.f ? 1500.f : 0.f;
+	const bool bShadows = bHadShadows && Level >= 3;
+	const ACoHStationLamp* StationLamp = Cast<ACoHStationLamp>(Light->GetOwner());
+	const bool bNightOff = StationLamp && StationLamp->bOnlyAtNight && Light->Intensity <= 0.01f;
+	const bool bNewVis = Level > 0 && !bNightOff;
+	const float NewDist = Distance[Level];
+	const float NewFade = NewDist > 0.f ? 1500.f : 0.f;
+	const bool bDirty = (Light->GetVisibleFlag() != bNewVis) ||
+		!FMath::IsNearlyEqual(Light->MaxDrawDistance, NewDist) ||
+		!FMath::IsNearlyEqual(Light->MaxDistanceFadeRange, NewFade) ||
+		(Light->CastShadows != bShadows);
+	if (!bDirty) return;
+	Light->SetVisibility(bNewVis);
+	Light->MaxDrawDistance = NewDist;
+	Light->MaxDistanceFadeRange = NewFade;
 	if (bHadShadows && !bShadows) Light->ComponentTags.AddUnique(CoHPerfShadowTag);
 	else Light->ComponentTags.Remove(CoHPerfShadowTag);
 	Light->SetCastShadows(bShadows);
@@ -297,9 +412,13 @@ void UCoHPerformance::ApplyToLevel(ULevel* Level)
 	const int32 Lamps = LampLevel();
 	const int32 Props = PropLevel();
 	static const int32 PropCull[] = {10000, 20000, 40000, 0};
+	static const float SkinnedAnimCutoff[] = {0.35f, 0.22f, 0.14f, 0.0f};
+	UGameUserSettings* Settings = UGameUserSettings::GetGameUserSettings();
+	const bool bAllowRT = Settings && Settings->GetGlobalIlluminationQuality() >= 4;
 
 	TArray<ULocalLightComponent*> Lights;
 	TArray<UInstancedStaticMeshComponent*> Instanced;
+	TArray<UInstancedSkinnedMeshComponent*> SkinnedInstanced;
 	for (AActor* Actor : Level->Actors)
 	{
 		if (!IsValid(Actor) || Actor->IsA<APawn>()) continue;
@@ -321,10 +440,43 @@ void UCoHPerformance::ApplyToLevel(ULevel* Level)
 			const FIntPoint Orig = Saved ? *Saved : FIntPoint(Ism->InstanceStartCullDistance, Ism->InstanceEndCullDistance);
 			if (!Saved) OriginalCull.Add(Ism, Orig);
 			const int32 Cap = PropCull[Props];
-			if (Cap == 0) { Ism->SetCullDistances(Orig.X, Orig.Y); continue; }
-			const int32 End = Orig.Y > 0 ? FMath::Min(Orig.Y, Cap) : Cap;
-			const int32 Start = Orig.X > 0 ? FMath::Min(Orig.X, End) : End * 4 / 5;   // fade out over the last fifth
-			Ism->SetCullDistances(Start, End);
+			const int32 NewEnd = (Cap == 0) ? Orig.Y : (Orig.Y > 0 ? FMath::Min(Orig.Y, Cap) : Cap);
+			const int32 NewStart = (Cap == 0) ? Orig.X : (Orig.X > 0 ? FMath::Min(Orig.X, NewEnd) : NewEnd * 4 / 5);
+			if (Ism->InstanceStartCullDistance != NewStart || Ism->InstanceEndCullDistance != NewEnd)
+				Ism->SetCullDistances(NewStart, NewEnd);
+		}
+
+		// Nanite Foliage skinned tree instances: cull by per-instance distance & screen-size animation cutoff
+		Actor->GetComponents(SkinnedInstanced);
+		for (UInstancedSkinnedMeshComponent* Skm : SkinnedInstanced)
+		{
+			if (!IsValid(Skm)) continue;
+			const FIntPoint* Saved = OriginalSkinnedCull.Find(Skm);
+			FIntPoint Orig;
+			if (Saved) Orig = *Saved;
+			else
+			{
+				Skm->GetCullDistances(Orig.X, Orig.Y);
+				OriginalSkinnedCull.Add(Skm, Orig);
+			}
+			const int32 Cap = PropCull[Props];
+			if (Cap == 0)
+			{
+				Skm->SetCullDistances(Orig.X, Orig.Y);
+				Skm->SetAnimationMinScreenSize(0.f);
+			}
+			else
+			{
+				const int32 End = Orig.Y > 0 ? FMath::Min(Orig.Y, Cap) : Cap;
+				const int32 Start = Orig.X > 0 ? FMath::Min(Orig.X, End) : End * 4 / 5;
+				Skm->SetCullDistances(Start, End);
+				Skm->SetAnimationMinScreenSize(SkinnedAnimCutoff[Props]);
+			}
+			if (Skm->bVisibleInRayTracing != bAllowRT)
+			{
+				Skm->bVisibleInRayTracing = bAllowRT;
+				Skm->MarkRenderStateDirty();
+			}
 		}
 	}
 }

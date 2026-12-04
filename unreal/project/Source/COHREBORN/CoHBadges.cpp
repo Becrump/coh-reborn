@@ -3,6 +3,7 @@
 #include "CoHHeroProgress.h"
 #include "CoHPowers.h"
 #include "CoHSocial.h"
+#include "CoHStory.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -54,6 +55,8 @@ void UCoHBadges::Initialize(FSubsystemCollectionBase& Collection)
 			FCoHBadgeSpot Sp;
 			O->TryGetStringField(TEXT("name"), Sp.Name);
 			Sp.Name = TEXT("visits.") + Sp.Name.ToLower();
+			O->TryGetStringField(TEXT("zone"), Sp.Zone);
+			Sp.Zone = Sp.Zone.ToLower();
 			Sp.Pos = FVector((*P)[0]->AsNumber(), (*P)[1]->AsNumber(), (*P)[2]->AsNumber());
 			Spots.Add(Sp);
 		}
@@ -114,7 +117,8 @@ namespace CoHBadgeEval
 				if (T == TEXT("+")) R = A.N + B.N;
 				else if (T == TEXT("-")) R = A.N - B.N;
 				else if (T == TEXT("*")) R = A.N * B.N;
-				else if (T == TEXT("/") || T == TEXT("%")) R = B.N != 0 ? A.N / B.N : 0;
+				else if (T == TEXT("/")) R = B.N != 0 ? A.N / B.N : 0;
+				else if (T == TEXT("%")) R = B.N != 0 ? FMath::Fmod(A.N, B.N) : 0;
 				else if (T == TEXT(">=")) R = A.N >= B.N;
 				else if (T == TEXT("<=")) R = A.N <= B.N;
 				else if (T == TEXT(">")) R = A.N > B.N;
@@ -217,6 +221,36 @@ FString UCoHBadges::Describe(const AActor* Hero) const
 	return FString::Printf(TEXT("%d of %d badges%s%s"), Titles.Num(), Badges.Num(), Titles.Num() ? TEXT(": ") : TEXT(""), *FString::Join(Titles, TEXT(", ")));
 }
 
+static FString CoHBadgeZoneForWorld(const UWorld* W, const FVector& At)
+{
+	if (!W) return FString();
+	if (const UCoHStory* St = UCoHStory::Get(W))
+	{
+		const FString Z = St->ZoneAt(W, At).ToLower();
+		if (!Z.IsEmpty()) return Z;
+	}
+	const FString Map = W->GetMapName().ToLower();
+	if (Map.Contains(TEXT("atlaspark")) || Map.Contains(TEXT("city_01_01"))) return TEXT("city_01_01");
+	if (Map.Contains(TEXT("kingsrow")) || Map.Contains(TEXT("city_01_02"))) return TEXT("city_01_02");
+	if (Map.Contains(TEXT("galaxycity")) || Map.Contains(TEXT("city_01_03"))) return TEXT("city_01_03");
+	if (Map.Contains(TEXT("steelcanyon")) || Map.Contains(TEXT("city_02_01"))) return TEXT("city_02_01");
+	if (Map.Contains(TEXT("skywaycity")) || Map.Contains(TEXT("city_02_02"))) return TEXT("city_02_02");
+	if (Map.Contains(TEXT("faultline")) || Map.Contains(TEXT("city_02_03"))) return TEXT("city_02_03");
+	if (Map.Contains(TEXT("talosisland")) || Map.Contains(TEXT("city_03_01"))) return TEXT("city_03_01");
+	if (Map.Contains(TEXT("independenceport")) || Map.Contains(TEXT("city_03_02"))) return TEXT("city_03_02");
+	if (Map.Contains(TEXT("foundersfalls")) || Map.Contains(TEXT("city_04_01"))) return TEXT("city_04_01");
+	if (Map.Contains(TEXT("brickstown")) || Map.Contains(TEXT("city_04_02"))) return TEXT("city_04_02");
+	if (Map.Contains(TEXT("peregrineisland")) || Map.Contains(TEXT("city_05_01"))) return TEXT("city_05_01");
+	if (Map.Contains(TEXT("perezpark")) || Map.Contains(TEXT("hazard_01_01"))) return TEXT("hazard_01_01");
+	if (Map.Contains(TEXT("thehollows")) || Map.Contains(TEXT("hollows")) || Map.Contains(TEXT("hazard_01_02"))) return TEXT("hazard_01_02");
+	if (Map.Contains(TEXT("boomtown")) || Map.Contains(TEXT("hazard_02_01"))) return TEXT("hazard_02_01");
+	if (Map.Contains(TEXT("darkastoria")) || Map.Contains(TEXT("hazard_03_01"))) return TEXT("hazard_03_01");
+	if (Map.Contains(TEXT("creysfolly")) || Map.Contains(TEXT("hazard_04_01"))) return TEXT("hazard_04_01");
+	if (Map.Contains(TEXT("terravolta")) || Map.Contains(TEXT("trial_01_01"))) return TEXT("trial_01_01");
+	if (Map.Contains(TEXT("eden")) || Map.Contains(TEXT("trial_02_01"))) return TEXT("trial_02_01");
+	return FString();
+}
+
 void UCoHBadges::Tick(float DeltaTime)
 {
 	UGameInstance* GI = GetGameInstance();
@@ -229,8 +263,10 @@ void UCoHBadges::Tick(float DeltaTime)
 		UCoHHeroProgress* P = UCoHHeroProgress::Of(Pawn);
 		if (!P || !P->bHasRecord) continue;
 		const FVector At = Pawn->GetActorLocation();
+		const FString HeroZone = CoHBadgeZoneForWorld(W, At);
 		for (const FCoHBadgeSpot& Sp : Spots)
 		{
+			if (!Sp.Zone.IsEmpty() && !HeroZone.IsEmpty() && Sp.Zone != HeroZone) continue;
 			if (FVector::DistSquared2D(Sp.Pos, At) > VisitRadius * VisitRadius || FMath::Abs(Sp.Pos.Z - At.Z) > 2000.f) continue;
 			if (P->Hero.Badges.Stats.ContainsByPredicate([&Sp](const FCoHStat& X) { return X.Key == Sp.Name; })) continue;
 			AddStat(Pawn, Sp.Name, 1);
