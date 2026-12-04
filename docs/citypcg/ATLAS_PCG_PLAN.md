@@ -67,6 +67,24 @@ north and east. Epic's City Sample PCG graphs fill the blocks. **We draw the str
 
 ## 4. Step-by-step
 
+### Step 0: quick proof on the plaza (about a day, before the full build)
+
+The goal is still the whole Atlas map. This is a first check inside that build, not a smaller target.
+The street plan is done. The open risks are in the generation, so prove them on one small piece
+first: about **600 × 600 m around the plaza**, cut from `atlas2x.json`.
+
+Pass when all four hold:
+1. **Our streets are the streets.** Epic's Districts/Roads steps add no invented streets. If they
+   do, stop feeding them guides and build the road and lot data straight from our plan instead.
+2. **Blocks fill.** Bare ground is under 10% of the lot area. Check the missing
+   `T_CloudNoise_4k` texture first (see 7).
+3. **Output is partitioned.** "Is Partitioned" is ticked on every PCG component, and the output
+   lands in grid cells rather than on one city-wide actor.
+4. **Evidence.** 4–6 eye-level shots plus a VRAM reading on the 8 GB card.
+
+Send Robert the result. If it passes, scale to the full plan. If it fails, report what failed
+and the proposed fix before going further.
+
 ### Step 1: overhead reference (do this first)
 
 1. Take a true top-down orthographic capture of the existing Atlas map (Atlas HD in COHREBORN),
