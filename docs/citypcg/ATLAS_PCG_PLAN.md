@@ -55,8 +55,12 @@ north and east. Epic's City Sample PCG graphs fill the blocks. **We draw the str
 | Epic's PCG graphs | `/CitySamplePCG/Levels/PCG/PCG_*` (plugin `Plugins\Experimental\CitySamplePCG`) |
 | First-attempt scripts and README (run order, crash workarounds) | repo `Becrump/coh-reborn`, branch `claude/project-thread-7zvoam`, `tools/citypcg/` |
 | Earlier PCG tests and layout seed | same branch, `tools/pcgtest/` (`gen_seed_v2.py`, `plan_city.py`) |
-| Original Atlas layout tools and data | repo `tools/reborn/` (`plan_roads.py` -> `roads.json`, `atlas_layout.py` -> `layout.json`, heightmap). Output files are on Robert's PC under `C:\Users\rtcru\ClaudeProjects\COHReborn` (stage2 / exports) |
-| Existing Atlas map, for the overhead reference | COHREBORN, Atlas HD Nanite map (`/Game/AtlasPark4/...DressingStudy_Nanite`) |
+| Original Atlas layout tools | repo `tools/reborn/` (`plan_roads.py` -> `roads.json`, `atlas_layout.py` -> `layout.json`, `render_guide.py` -> guide renders) |
+| Original Atlas data (outputs) | `C:\Users\rtcru\CoHReborn\out\atlas_reborn\`: `roads.json` (traced from the zone geometry; main lines right, but it has bogus straight segments), `roads_dense.json`, `roads_regular.json`, `layout.json`, `lots_plan.json`, `buildings_catalog.json`, `heightmap.png`, `surface.png`, `ground_z.npy`, `road_area.wkt`, `signals.json` |
+| True overhead of the original Atlas | `C:\Users\rtcru\CoHReborn\out\atlas_reborn\guide\color_top.png`: 4104×3400 px, 0.5 m/px, Blender x −870..1182, y −1064..636. UE X = bx, UE Y = −by; pixel of UE (x,y): col = (x+870)/0.5, row = (636+y)/0.5. Crop, then rotate 180° for north up. Same folder: `z_top`/`z_bottom`/`matid_top` (.exr/.npy), `classes_small.png`, `meta.json` |
+| In-game Atlas map | `C:\Users\rtcru\CoHReborn\out\atlas_park\textures\RV_Atlas_Map01.png` (512²): frame pixels (30,93)-(482,432) = UE x −545..863, y −317..746, with +X to the left. Statue (40.2, 95.4), City Hall (38.7, 201.3), UE metres at 1x |
+| **Steps 1–2 already drafted (offline, not yet in the editor)** | `tools/citypcg/atlas/core_streets.py` (Atlas streets hand-drawn over `color_top.png`, 1x UE metres) and `tools/citypcg/atlas/build_atlas2x.py` (×2 plan: ring boulevard, bay N/E with 3 islands, parks, secondary streets, blocks) -> `C:\Users\rtcru\ClaudeProjects\COHReborn\exports\citypcg\plan4\atlas2x.json` + `atlas2x_overlay.png` (left: original overhead ×2 under the streets; right: colour plan). 3.56 × 2.87 km, 236 streets, 406 blocks. Review and refine these rather than start over. Also `s08_atlas_plaza.py` (City Hall + statue + paving; untested, coordinates still 1x), `s09_topdown.py` (ortho top-down capture of any UE map), `compare_atlas.py` |
+| Existing Atlas map, for the overhead reference | COHREBORN (`C:\UnrealProjects\COHREBORN`), Atlas HD level `/Game/AtlasPark4/AtlasPark` (used for the section 9 numbers). For a fresh capture use `tools/citypcg/s09_topdown.py` (`CITYPCG_TD=cx,cy,width_m,px`); `color_top.png` above is usually enough |
 | Zone frame | `docs/zones/zone_offsets.json` (Atlas at 0,0; map east = game −x, map north = game −z) |
 | Old War Wall rectangle (game feet) | x −1792..2816, z −2432..1024 |
 | Paragon City zone map | `/mnt/project-files/reference/paragon_city_zones_map_labeled.png` (Atlas: sea to the north-east and east, inlet to the north-west) |
@@ -125,7 +129,7 @@ lake shore, the waterfront. Also report the bare-ground percentage in city block
 
 ### Step 5: detail pass (instanced, with cull distances)
 
-Kits already in the project: Water Front Baywalk Modular Kit (waterfront and piers), Dekogon City
+Kits confirmed copied into `G:\Projects\CoHCityPCG\Content\` (log: `exports/citypcg/kits.log`): `Waterfront_Baywalk`, `CitySampleCrowd`, `Deko_MatrixDemo`. Megaplants and Megascans are in the plugin (`Plugins\Experimental\CitySamplePCG\Content\Megaplants`). Check that the others are present before relying on them. Kits listed as in the project: Water Front Baywalk Modular Kit (waterfront and piers), Dekogon City
 Props (Freeway Props, Apartment Tech Props), Realistic Starter VFX Pack Vol 2 (steam vents, fire),
 Free American Sedans (taxi, police), City Sample props and vehicles. Also available: City Street
 Props (Deko_MatrixDemo), SoulCity, Megaplants, Nanite Plants, Free Shrubs Pack, Electric Dreams
@@ -190,7 +194,7 @@ the CPU cost on its own. Drop density if 1% lows fall below about 30 FPS.
   Restart" relaunches it in a loop.
 - **"Generated" flag flips early:** require it to stay generated for about 8 s (`gen_all.py`).
 - Only **one TerrainShaping spline** works. Extra copies make Terrain output nothing.
-- Missing `/Game/Textures/Noise/T_CloudNoise_4k` warnings are harmless (also in Epic's original).
+- Missing `/Game/Textures/Noise/T_CloudNoise_4k` (also missing in Epic's original). LeftOverLots, Buildings and OuterForest read it through `Write_Attribute_fromTexture`. It may be why OuterForest made 0 instances and many lots stayed bare (not verified), so check it before blaming the layout.
 - Python cannot set the PCG volumes' **Is Partitioned** flag, so it needs a C++ editor utility
   or a manual tick in the Details panel.
 - Fab kits added through the launcher's "Add to Project" may land in another project named
