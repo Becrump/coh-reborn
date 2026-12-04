@@ -1,0 +1,8 @@
+# flythrough path (X,Y,Z cm) for the CoHCityPCG Atlas-style map, same shape as flythrough_atlas.txt: plaza, SE, E, N, W, SW, back; 60 m up
+10000,10000,6000
+120000,-30000,6000
+130000,70000,6000
+40000,100000,6000
+-60000,70000,6000
+-60000,-40000,6000
+10000,10000,6000
