@@ -52,6 +52,7 @@ north and east. Epic's City Sample PCG graphs fill the blocks. **We draw the str
 | Project to build in | `G:\Projects\CoHCityPCG\CitySample.uproject` (clean City Sample 5.8 copy, 108 GB) |
 | Epic's PCG demo map (graphs work only here, see 7) | `/CitySamplePCG/Levels/L_CitySamplePCG_Demo` (now the startup map) |
 | Backup of the untouched demo map | `F:\Projects\CoHCityPCG_backup\plugin_demo_20261203` |
+| Backup of the first-attempt city (map + external actors/objects + DefaultEngine.ini, 2026-12-04, editor closed) | `F:\Projects\CoHCityPCG_backup\demo_city_20261204` (copy back into `Plugins\Experimental\CitySamplePCG\Content\` to restore) |
 | Epic's PCG graphs | `/CitySamplePCG/Levels/PCG/PCG_*` (plugin `Plugins\Experimental\CitySamplePCG`) |
 | First-attempt scripts and README (run order, crash workarounds) | repo `Becrump/coh-reborn`, branch `claude/project-thread-7zvoam`, `tools/citypcg/` |
 | Earlier PCG tests and layout seed | same branch, `tools/pcgtest/` (`gen_seed_v2.py`, `plan_city.py`) |
