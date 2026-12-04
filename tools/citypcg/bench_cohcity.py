@@ -52,13 +52,15 @@ def analyze(path, peak_ram=0, tag="game"):
 
 
 if __name__ == "__main__":
+    if os.environ.get("CITYPCG_FORCE_GAME") != "1":
+        sys.exit("-game crashes in 5.8 (MeshPartitionEditor DescriptorCache); use bench_pie.py, or set CITYPCG_FORCE_GAME=1 for a fixed engine")
     if "UnrealEditor.exe" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout:
         sys.exit("close the editor first")
     csvdir = os.path.join(PROJ, "Saved", "Profiling", "CSV")
     before = set(glob.glob(os.path.join(csvdir, "*.csv")))
     cmds = "scalability 2,r.ScreenPercentage 87,t.MaxFPS 0,csvprofile frames=20000"
     p = subprocess.Popen([EXE, os.path.join(PROJ, "CitySample.uproject"), MAP, "-game", "-windowed", "-ResX=1920", "-ResY=1080", "-WinX=0", "-WinY=0",
-                          "-nosplash", "-NoVSync", "-log=CoHCityPCG_Bench.log", "-csvExitOnCompletion", "-ExecCmds=" + cmds])
+                          "-nosplash", "-unattended", "-NoVSync", "-log=CoHCityPCG_Bench.log", "-csvExitOnCompletion", "-ExecCmds=" + cmds])
     t0 = time.time()
     peak_ram = 0
     new = []
