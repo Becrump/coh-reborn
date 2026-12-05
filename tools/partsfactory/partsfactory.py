@@ -108,6 +108,7 @@ button{font-size:16px;padding:8px 16px;margin:8px 0}
 <h2>Close-ups: head, hands, joints, seams</h2>
 <a href="sheets/sheet_closeups.png"><img src="sheets/sheet_closeups.png"></a>
 <h2>Pieces</h2>
+%(dropped)s
 %(cards)s
 <h2>Decisions</h2>
 <p>Press the button, save the text as <code>decisions.json</code> next to this page, then run
@@ -127,7 +128,10 @@ function dump(){
 }
 </script>
 </body></html>""" % {"name": esc(name), "src": esc(man["source"]), "base": esc(man["base_body"]), "cards": "\n".join(cards),
-                     "work": esc(work), "jname": json.dumps(name)}
+                     "work": esc(work), "jname": json.dumps(name),
+                     "dropped": ("<p class=\"lead\">Not offered: " + "; ".join(
+                         "<b>%s</b> (%s)" % (esc(d["slot"]), esc(d["reason"])) for d in man.get("dropped", [])) + "</p>")
+                     if man.get("dropped") else ""}
     path = os.path.join(rd, "index.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(html)
@@ -149,6 +153,8 @@ def cmd_run(a):
             args += ["--material-names", os.path.abspath(a.material_names)]
         if a.src_height:
             args += ["--src-height", str(a.src_height)]
+        if a.grip_anim:
+            args += ["--grip-anim", os.path.abspath(a.grip_anim)]
         for ln in blender("ingest.py", args, log):
             print("   ", ln)
     if "cut" in stages:
@@ -204,6 +210,7 @@ def main():
     r.add_argument("--material-names", default=None)
     r.add_argument("--src-height", type=float, default=None)
     r.add_argument("--poses", default=None)
+    r.add_argument("--grip-anim", default=None, help="animation (glb/fbx) whose first frame holds weapons/shields")
     r.add_argument("--stages", nargs="*", choices=STAGES)
     p = sub.add_parser("approve")
     p.add_argument("--work", required=True)

@@ -106,9 +106,14 @@ def main():
                           "attach": "mesh origin = socket bone head; mesh axes = component axes in the base rest pose"})
         else:
             entry["bones_used"] = sorted(vg.name for vg in ob.vertex_groups)
+            if slot == "head":
+                entry["replaces_base_head"] = ("hide the base-body vertices weighted >= 0.5 to 'head' and its "
+                                               "child bones (the check renders do the same)")
             export_fbx(path, [arm, ob], arm)
         manifest["pieces"].append(entry)
         pf.log("export", fn, ob["pf_kind"], entry.get("socket", ""), "flags:", entry.get("check_flags"))
+    manifest["dropped"] = [{"slot": o["pf_slot"], "reason": o.get("pf_drop_reason", "drop rule in slots.json")}
+                           for o in bpy.data.collections["PARTS"].objects if o.type == "MESH" and o.get("pf_drop")]
     pf.save_json(os.path.join(a.work, "export", "manifest.json"), manifest)
 
 

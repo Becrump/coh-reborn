@@ -54,6 +54,55 @@ def normalise(objs, label, mapping=None, want_height=None):
                          "bbox_min": [round(x, 4) for x in lo], "bbox_max": [round(x, 4) for x in hi]}
 
 
+def apply_grip_pose(sarm, smeshes, anim_path, pattern):
+    """Weapon/shield bones are often posed by animations, not in the bind pose (Paragon holds
+    the sword in the idle, not in the reference pose). Copy those bones' local pose from the
+    first frame of a grip animation and make it the rest pose of the pieces."""
+    import re
+    rx = re.compile(pattern, re.I)
+    before = set(bpy.data.objects)
+    pf.import_any(anim_path)
+    new = [o for o in bpy.data.objects if o not in before]
+    aarm = pf.armature_of(new)
+    got = {}
+    if aarm is not None and aarm.animation_data and aarm.animation_data.action:
+        bpy.context.scene.frame_set(int(aarm.animation_data.action.frame_range[0]))
+        bpy.context.view_layer.update()
+        for pb in sarm.pose.bones:
+            if rx.search(pb.name) and pb.name in aarm.pose.bones:
+                pb.matrix_basis = aarm.pose.bones[pb.name].matrix_basis.copy()
+                got[pb.name] = [round(x, 1) for x in pb.matrix_basis.to_euler()]
+    for o in new:
+        bpy.data.objects.remove(o)
+    if not got:
+        pf.log("grip pose: no matching animated bones in", anim_path)
+        return got
+    bpy.context.view_layer.update()
+    # bake the posed mesh, then make the pose the new rest
+    for m in smeshes:
+        mod = next((md for md in m.modifiers if md.type == "ARMATURE"), None)
+        if mod is None:
+            continue
+        dg = bpy.context.evaluated_depsgraph_get()
+        me = m.evaluated_get(dg).to_mesh()
+        posed = [v.co.copy() for v in me.vertices]
+        m.evaluated_get(dg).to_mesh_clear()
+        keys = m.data.shape_keys.key_blocks if m.data.shape_keys else []
+        for v, p in zip(m.data.vertices, posed):
+            d = p - v.co
+            if d.length > 1e-7:
+                v.co = p
+                for kb in keys:
+                    kb.data[v.index].co += d
+        m.data.update()
+    pf.select_only([sarm])
+    bpy.ops.object.mode_set(mode="POSE")
+    bpy.ops.pose.armature_apply(selected=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    pf.log("grip pose from", os.path.basename(anim_path), got)
+    return got
+
+
 def island_report(mesh, arm, mapping):
     weights = pf.vertex_weights(mesh)
     me = mesh.data
@@ -91,6 +140,9 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--src-height", type=float, default=None, help="force source height in metres")
     ap.add_argument("--material-names", default=None, help="json {old material name: new name}")
+    ap.add_argument("--grip-anim", default=None, help="animation whose first frame holds the weapon grip")
+    ap.add_argument("--grip-bones", default="sword|shield|weapon|prop|gun|bow|staff",
+                    help="regex of attachment bones to take from --grip-anim")
     a = ap.parse_args(pf.script_args())
 
     pf.clear_scene()
@@ -119,6 +171,7 @@ def main():
     for o in sobjs:
         if o not in smeshes and o != sarm:
             bpy.data.objects.remove(o)
+    grip = apply_grip_pose(sarm, smeshes, a.grip_anim, a.grip_bones) if a.grip_anim else {}
     sobjs = [sarm] + smeshes
     sconv, smap = pf.detect_convention([b.name for b in sarm.data.bones])
     sarm, smeshes, sinfo = normalise(sobjs, "source", smap, a.src_height)
@@ -142,6 +195,7 @@ def main():
         "source_info": dict(sinfo, convention=sconv, bones=len(sarm.data.bones),
                             bone_list=[b.name for b in sarm.data.bones]),
         "bone_map": smap,
+        "grip_pose": grip,
         "canonical_mapped": len(mapped),
         "canonical_missing": missing,
         "meshes": [],

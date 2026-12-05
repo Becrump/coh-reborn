@@ -233,27 +233,17 @@ def transfer_base_weights(ob, body, bvh):
 
 
 def clean_weights(ob, barm, max_infl):
+    """Keep base-skeleton bones only, drop tiny weights, keep the strongest max_infl, normalise.
+    (Pure Python: the weight-paint operators left vertices unweighted on many-bone weights.)"""
     bn = set(barm.data.bones.keys())
-    for vg in list(ob.vertex_groups):
-        if vg.name not in bn:
-            ob.vertex_groups.remove(vg)
-    pf.select_only([ob])
-    bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-    bpy.ops.object.vertex_group_clean(group_select_mode="ALL", limit=0.005)
-    bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=max_infl)
-    bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    # remove empty groups
-    used = set()
-    for v in ob.data.vertices:
-        for g in v.groups:
-            if g.weight > 0:
-                used.add(g.group)
-    for vg in list(ob.vertex_groups):
-        if vg.index not in used:
-            ob.vertex_groups.remove(vg)
-    unweighted = sum(1 for v in ob.data.vertices if not any(g.weight > 0 for g in v.groups))
-    return unweighted
+    out = []
+    for d in pf.vertex_weights(ob):
+        d = {g: w for g, w in d.items() if g in bn and w >= 0.005}
+        top = sorted(d.items(), key=lambda kv: -kv[1])[:max_infl]
+        t = sum(w for _, w in top)
+        out.append({g: w / t for g, w in top} if t > 0 else {})
+    set_weights(ob, out)
+    return sum(1 for d in out if not d)
 
 
 def body_bvh(body):
@@ -340,10 +330,273 @@ def push_out(ob, bvh, offset):
     return n_in, worst
 
 
+def weights_of(ob):
+    return pf.vertex_weights(ob)
+
+
+def set_weights(ob, per_vert):
+    for vg in list(ob.vertex_groups):
+        ob.vertex_groups.remove(vg)
+    groups = {}
+    for vi, d in enumerate(per_vert):
+        for g, w in d.items():
+            if w <= 1e-4:
+                continue
+            vg = groups.get(g) or ob.vertex_groups.new(name=g)
+            groups[g] = vg
+            vg.add([vi], w, "REPLACE")
+
+
+def base_weights_at(ob, body, bvh):
+    """Per vertex: skin weights of the nearest base-body point (barycentric)."""
+    global BODY_W
+    from mathutils.interpolate import poly_3d_calc
+    if BODY_W is None:
+        BODY_W = pf.vertex_weights(body)
+    bme = body.data
+    out, dist = [], []
+    for v in ob.data.vertices:
+        p = ob.matrix_world @ v.co
+        loc, n, fi, d = bvh.find_nearest(p)
+        acc = {}
+        if loc is not None:
+            vids = list(bme.polygons[fi].vertices)
+            bw = poly_3d_calc([body.matrix_world @ bme.vertices[i].co for i in vids], loc)
+            for i, f in zip(vids, bw):
+                for g, w in BODY_W[i].items():
+                    acc[g] = acc.get(g, 0) + w * f
+        out.append(acc)
+        dist.append(d if loc is not None else 1.0)
+    return out, dist
+
+
+def smooth_weights(ob, per_vert, iters=3, keep=0.5):
+    nb = neighbours(ob.data)
+    for _ in range(iters):
+        new = []
+        for i, d in enumerate(per_vert):
+            if not nb[i]:
+                new.append(d)
+                continue
+            acc = {g: w * keep for g, w in d.items()}
+            f = (1 - keep) / len(nb[i])
+            for j in nb[i]:
+                for g, w in per_vert[j].items():
+                    acc[g] = acc.get(g, 0) + w * f
+            new.append(acc)
+        per_vert = new
+    return per_vert
+
+
+def blend_weights(ob, sarm, barm, mapping, body, bvh, near=0.01, far=0.08, smooth=8):
+    """Close to the skin a piece moves like the skin (base-body weights); further out it keeps
+    the character's own weights (loose cloth, plates). Then a light smoothing pass."""
+    remap_source_weights(ob, sarm, barm, mapping)
+    src = weights_of(ob)
+    base, dist = base_weights_at(ob, body, bvh)
+    out = []
+    for s_w, b_w, d in zip(src, base, dist):
+        t = (d - near) / (far - near)
+        t = 0.0 if t < 0 else 1.0 if t > 1 else t
+        a = 1.0 - t * t * (3 - 2 * t)     # 1 near the skin, 0 far out
+        acc = {}
+        ss, bs = sum(s_w.values()) or 1.0, sum(b_w.values()) or 1.0
+        for g, w in s_w.items():
+            acc[g] = acc.get(g, 0) + (1 - a) * w / ss
+        for g, w in b_w.items():
+            acc[g] = acc.get(g, 0) + a * w / bs
+        out.append(acc)
+    set_weights(ob, smooth_weights(ob, out, iters=smooth))
+
+
+BARM = None
+
+
+def head_verts(body, barm, above):
+    """Base-body vertices of the head: above the top of the neck (+above m), near the head bone."""
+    h = barm.matrix_world @ barm.data.bones["head"].head_local
+    out = []
+    for v in body.data.vertices:
+        p = body.matrix_world @ v.co
+        if p.z > h.z + above and (Vector((p.x, p.y)) - Vector((h.x, h.y))).length < 0.16:
+            out.append(p)
+    return out
+
+
+def head_closure(region, barm, cut_above=0.03):
+    """Share of directions from the head centre (above the neck seam) in which the head pieces
+    close the head. A replacement head must be closed: a face-only mask scores low."""
+    import math
+    hb = barm.matrix_world @ barm.data.bones["head"].head_local
+    c = hb + Vector((0, 0, 0.09))
+    verts, polys = [], []
+    for ob in region:
+        o = len(verts)
+        verts += [ob.matrix_world @ v.co for v in ob.data.vertices]
+        polys += [tuple(o + i for i in p.vertices) for p in ob.data.polygons]
+    if not polys:
+        return 0.0
+    gb = BVHTree.FromPolygons(verts, polys)
+    n, hit = 0, 0
+    for k in range(600):                    # Fibonacci sphere
+        z = 1 - 2 * (k + 0.5) / 600
+        r = math.sqrt(max(0.0, 1 - z * z))
+        a = k * 2.399963
+        d = Vector((r * math.cos(a), r * math.sin(a), z))
+        # only directions that leave the head above the neck seam
+        if c.z + d.z * 0.12 < hb.z + cut_above:
+            continue
+        n += 1
+        if gb.ray_cast(c, d, 0.35)[0] is not None:
+            hit += 1
+    return hit / max(1, n)
+
+
+def _ray_ratios(pieces, c, targets):
+    verts, polys = [], []
+    for ob in pieces:
+        o = len(verts)
+        verts += [ob.matrix_world @ v.co for v in ob.data.vertices]
+        polys += [tuple(o + i for i in p.vertices) for p in ob.data.polygons]
+    if not polys:
+        return []
+    gb = BVHTree.FromPolygons(verts, polys)
+    out = []
+    for p in targets:
+        d = p - c
+        hit = gb.ray_cast(c, d.normalized(), 0.4)
+        if hit[0] is not None:
+            out.append(d.length / max(1e-4, (hit[0] - c).length))
+    out.sort()
+    return out
+
+
+def _scale_about(pieces, c, s, z0, z1):
+    """Scale about c by s, fading to no scaling below z0 (so the neck seam stays put)."""
+    for ob in pieces:
+        mw, inv = ob.matrix_world, ob.matrix_world.inverted()
+        for v in ob.data.vertices:
+            p = mw @ v.co
+            t = (p.z - z0) / (z1 - z0)
+            t = 0.0 if t < 0 else 1.0 if t > 1 else t
+            k = 1.0 + (s - 1.0) * t * t * (3 - 2 * t)
+            v.co = inv @ (c + (p - c) * k)
+        ob.data.update()
+
+
+def fit_head(region, head, gear, barm, body):
+    """1) Size the character's head to the base head (rays from the head centre: median ratio of
+    base skin to character skin), fading out down the neck. 2) Grow hair/helmet/mask a little more
+    if the base cranium still shows through (90th percentile ratio). Returns (head_s, gear_s)."""
+    hb = barm.matrix_world @ barm.data.bones["head"].head_local
+    c = hb + Vector((0, 0, 0.09))
+    z0, z1 = hb.z - 0.01, hb.z + 0.05
+    s_head = 1.0
+    if head:
+        r = _ray_ratios(head, c, head_verts(body, barm, 0.03))
+        if len(r) > 50:
+            s_head = max(0.8, min(1.5, r[len(r) // 2]))
+            _scale_about(region, c, s_head, z0, z1)
+    s_gear = 1.0
+    if gear:
+        r = _ray_ratios(gear, c, head_verts(body, barm, 0.08))
+        if len(r) > 50:
+            s_gear = max(1.0, min(1.25, r[int(0.9 * (len(r) - 1))] * 1.03))
+            if s_gear > 1.0001:
+                _scale_about(gear, c, s_gear, z0, z1)
+    return round(s_head, 3), round(s_gear, 3)
+
+
+def pose_aware_pushout(skinned, rigid, barm, body, poses, offset, rounds=2, cap=0.04):
+    """Push pieces out of the body where it comes through them in any stress pose.
+    Skinned: per-vertex, along the rest-pose body normal, smoothed. Rigid: one shift in the
+    socket bone's frame. Returns {slot: {"moved_verts", "max_mm"}}."""
+    from pf_pose import apply_pose, reset_pose, eval_mesh
+    rep = {}
+    rest_bvh = body_bvh(body)
+    total = {ob.name: [0.0] * len(ob.data.vertices) for ob in skinned}
+    for rnd in range(rounds):
+        need = {ob.name: [0.0] * len(ob.data.vertices) for ob in skinned}
+        shift = {ob.name: Vector() for ob in rigid}
+        for pname, ops in poses.items():
+            if not ops:
+                continue
+            apply_pose(barm, ops)
+            bv, bp, _ = eval_mesh(body)
+            pb = BVHTree.FromPolygons(bv, bp)
+            for ob in skinned:
+                pv, _, _ = eval_mesh(ob)
+                nd = need[ob.name]
+                for i, p in enumerate(pv):
+                    loc, n, _, _ = pb.find_nearest(p)
+                    if loc is None:
+                        continue
+                    d = (p - loc).dot(n)
+                    if -0.06 < d < offset:
+                        nd[i] = max(nd[i], offset - d)
+            for ob in rigid:
+                pv, _, _ = eval_mesh(ob)
+                acc, cnt = Vector(), 0
+                for p in pv[::max(1, len(pv) // 1500)]:
+                    loc, n, _, _ = pb.find_nearest(p)
+                    if loc is None:
+                        continue
+                    d = (p - loc).dot(n)
+                    if -0.06 < d < offset:
+                        acc += n * (offset - d)
+                        cnt += 1
+                if cnt:
+                    bone = barm.pose.bones[ob.parent_bone]
+                    local = (barm.matrix_world @ bone.matrix).to_3x3().inverted() @ (acc / cnt)
+                    if local.length > shift[ob.name].length:
+                        shift[ob.name] = local
+        reset_pose(barm)
+        for ob in skinned:
+            nd = need[ob.name]
+            tot = total[ob.name]
+            disp = []
+            for i, v in enumerate(ob.data.vertices):
+                amt = min(nd[i], cap - tot[i])
+                if amt <= 0:
+                    disp.append(Vector())
+                    continue
+                loc, n, _, _ = rest_bvh.find_nearest(ob.matrix_world @ v.co)
+                disp.append(n * amt if loc is not None else Vector())
+            nb = neighbours(ob.data)
+            sm = smooth_field(disp, nb, 4)
+            disp = [a if a.length > b.length else b for a, b in zip(disp, sm)]
+            inv = ob.matrix_world.inverted().to_3x3()
+            moved = 0
+            for i, (v, d) in enumerate(zip(ob.data.vertices, disp)):
+                if d.length > 1e-5:
+                    v.co += inv @ d
+                    tot[i] += d.length
+                    moved += 1
+            ob.data.update()
+            r = rep.setdefault(ob["pf_slot"], {"moved_verts": 0, "max_mm": 0.0})
+            r["moved_verts"] = max(r["moved_verts"], moved)
+            r["max_mm"] = round(max(tot) * 1000, 1) if tot else 0.0
+        for ob in rigid:
+            sh = shift[ob.name]
+            if sh.length < 1e-5:
+                continue
+            if sh.length > 0.025:
+                sh = sh.normalized() * 0.025
+            bone = barm.data.bones[ob.parent_bone]
+            world = (barm.matrix_world @ bone.matrix_local).to_3x3() @ sh
+            ob.data.transform(Matrix.Translation(world))   # mesh is in socket-head space at rest
+            ob.data.update()
+            r = rep.setdefault(ob["pf_slot"], {"shift_mm": 0.0})
+            r["shift_mm"] = round(r.get("shift_mm", 0.0) + sh.length * 1000, 1)
+        bpy.context.view_layer.update()
+    return rep
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True)
     ap.add_argument("--config", required=True)
+    ap.add_argument("--poses", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "poses.json"))
     a = ap.parse_args(pf.script_args())
     cfg = pf.load_json(a.config)
     st = cfg["settings"]
@@ -382,6 +635,27 @@ def main():
             ob["pf_max_gap"] = sl.get("max_gap", 0.0)
 
     bvh = body_bvh(body)
+    # head: size the character's head (and everything on it) to the base head, then check that
+    # it really is a whole head. A face-only mask cannot replace the base head: drop it with the
+    # eyes/teeth/lashes that belong to that face, keep hair/helmets for the base head.
+    global BARM
+    BARM = barm
+    region = [o for o in parts if o["pf_slot"] in ("head", "face_detail", "hair", "helmet", "mask") and not o["pf_drop"]]
+    heads = [o for o in region if o["pf_slot"] == "head"]
+    gear = [o for o in region if o["pf_slot"] in ("hair", "helmet", "mask")]
+    if region and st.get("fit_head", True):
+        s_head, s_gear = fit_head(region, heads, gear, barm, body)
+        report["head_scale"], report["head_gear_scale"] = s_head, s_gear
+        pf.log("head region scaled x%.3f, hair/helmet x%.3f more" % (s_head, s_gear))
+    if heads:
+        cov = head_closure([o for o in region if o["pf_slot"] in ("head", "hair", "helmet", "mask")], barm)
+        report["head_closure"] = round(cov, 3)
+        pf.log("head pieces close %.0f%% of the head" % (cov * 100))
+        if cov < st.get("head_min_closure", 0.9):
+            for o in parts:
+                if o["pf_slot"] in ("head", "face_detail"):
+                    o["pf_drop"] = 1
+                    o["pf_drop_reason"] = "not a whole head: head+hair close only %d%% of it" % round(cov * 100)
     for ob in parts:
         info = {"kind": ob["pf_kind"], "verts": len(ob.data.vertices)}
         if ob["pf_kind"] == "rigid":
@@ -407,11 +681,13 @@ def main():
         else:
             if ob["pf_weights"] == "base":
                 transfer_base_weights(ob, body, bvh)
+            elif ob["pf_weights"] == "blend":
+                blend_weights(ob, sarm, barm, mapping, body, bvh)
             else:
                 remap_source_weights(ob, sarm, barm, mapping)
             if ob["pf_fit"] == "tight" and ob["pf_max_gap"] > 0:
                 info["tight_pulled_verts"] = tighten(ob, bvh, float(ob["pf_max_gap"]))
-            if ob["pf_slot"] not in NO_PUSHOUT and not ob["pf_drop"]:
+            if ob["pf_slot"] not in NO_PUSHOUT and not ob["pf_drop"] or (ob["pf_slot"] == "hair" and not ob["pf_drop"]):
                 n_in, worst = push_out(ob, bvh, st.get("pushout_offset", 0.004))
                 info["pushed_out_verts"] = n_in
                 info["pushed_out_max_mm"] = round(worst * 1000, 1)
@@ -425,9 +701,24 @@ def main():
             ob.matrix_world = mw
         report["parts"][ob["pf_slot"]] = info
         pf.log("refit %-14s %s" % (ob["pf_slot"], {k: v for k, v in info.items() if k != "bones_used"}))
+    # stress-pose push-out (the body bulges and turns into pieces in crouch, twist, punch...)
+    if st.get("pose_pushout", True):
+        poses = pf.load_json(a.poses)
+        poses = {k: v for k, v in poses.items() if not k.startswith("_")}
+        sk = [o for o in parts if o["pf_kind"] == "skinned" and not o["pf_drop"]
+              and o["pf_slot"] not in NO_PUSHOUT + ("cape",)]
+        rg = [o for o in parts if o["pf_kind"] == "rigid" and not o["pf_drop"] and o["pf_slot"] != "weapon"]
+        rep = pose_aware_pushout(sk, rg, barm, body, poses, st.get("pose_pushout_offset", 0.003))
+        for slot, r in rep.items():
+            report["parts"].setdefault(slot, {})["pose_pushout"] = r
+        pf.log("pose push-out", rep)
+    for ob in parts:
+        if ob.get("pf_drop_reason"):
+            report["parts"].setdefault(ob["pf_slot"], {})["dropped"] = ob["pf_drop_reason"]
     bpy.data.objects.remove(sarm)
     pf.save_json(os.path.join(a.work, "refit.json"), report)
     pf.save_blend(os.path.join(a.work, "refit.blend"))
 
 
-main()
+if __name__ == "__main__":
+    main()

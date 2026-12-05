@@ -1,342 +1,351 @@
 {
-  "_comment": [
-    "Slot config for cut.py. The mesh is split into connected islands; each island goes to the FIRST slot whose rule matches.",
-    "Rule keys (all optional, all must hold): materials (regex list, island's main material), region + min_frac (share of skin weight in a region),",
-    "top_region (region with the most weight), raw_bones (regex list of source bone names) + raw_frac, side (l/r/c from the island centre),",
-    "y (front/back of the body centre line), min_faces/max_faces, z_min/z_max (metres above the floor, after normalising to the base height).",
-    "A slot with sided=true becomes <name>_l and <name>_r. kind: skinned keeps the full base skeleton; rigid exports a static mesh + socket bone.",
-    "weights: source = keep the character's own skin weights (renamed to base bones); base = copy weights from the base body.",
-    "fit: conform = follow the skeleton only; tight = also pull toward the body down to max_gap metres. drop = not exported."
+ "_comment": [
+  "Slot config for cut.py. The mesh is split into connected islands; each island goes to the FIRST slot whose rule matches.",
+  "Rule keys (all optional, all must hold): materials (regex list, island's main material), region + min_frac (share of skin weight in a region),",
+  "top_region (region with the most weight), raw_bones (regex list of source bone names) + raw_frac, side (l/r/c from the island centre),",
+  "y (front/back of the body centre line), min_faces/max_faces, z_min/z_max (metres above the floor, after normalising to the base height).",
+  "A slot with sided=true becomes <name>_l and <name>_r. kind: skinned keeps the full base skeleton; rigid exports a static mesh + socket bone.",
+  "weights: source = keep the character's own skin weights (renamed to base bones); base = copy weights from the base body.",
+  "fit: conform = follow the skeleton only; tight = also pull toward the body down to max_gap metres. drop = not exported."
+ ],
+ "regions": {
+  "head": [
+   "head",
+   "neck_01",
+   "neck_02"
   ],
-  "regions": {
-    "head": [
-      "head",
-      "neck_01",
-      "neck_02"
-    ],
-    "chest": [
-      "spine_03",
-      "spine_04",
-      "spine_05",
-      "clavicle_l",
-      "clavicle_r"
-    ],
-    "waist": [
-      "pelvis",
-      "spine_01",
-      "spine_02"
-    ],
-    "upperarm": [
-      "upperarm_l",
-      "upperarm_r"
-    ],
-    "forearm": [
-      "lowerarm_l",
-      "lowerarm_r"
-    ],
-    "hand": [
-      "hand_l",
-      "hand_r",
-      "thumb_*",
-      "index_*",
-      "middle_*",
-      "ring_*",
-      "pinky_*"
-    ],
-    "thigh": [
-      "thigh_l",
-      "thigh_r"
-    ],
-    "calf": [
-      "calf_l",
-      "calf_r"
-    ],
-    "foot": [
-      "foot_l",
-      "foot_r",
-      "ball_l",
-      "ball_r"
-    ]
-  },
-  "settings": {
-    "weights_default": "source",
-    "pushout_offset": 0.004,
-    "max_influences": 8,
-    "height_match": true
-  },
-  "slots": [
-    {
-      "name": "face_detail",
-      "kind": "skinned",
-      "rule": {
-        "materials": [
-          "Lashes",
-          "InnerEye",
-          "Eyeshadow",
-          "Eyewet",
-          "Tearduct",
-          "Teeth"
-        ]
-      }
-    },
-    {
-      "name": "head",
-      "kind": "skinned",
-      "rule": {
-        "materials": [
-          "Flesh_Head",
-          "[Hh]ead"
-        ],
-        "top_region": "head"
-      }
-    },
-    {
-      "name": "hair",
-      "kind": "skinned",
-      "rule": {
-        "materials": [
-          "Hair",
-          "RockHair",
-          "Fur"
-        ],
-        "top_region": "head"
-      }
-    },
-    {
-      "name": "helmet",
-      "kind": "rigid",
-      "socket": "head",
-      "rule": {
-        "materials": [
-          "[Hh]elm"
-        ]
-      }
-    },
-    {
-      "name": "mask",
-      "kind": "rigid",
-      "socket": "head",
-      "rule": {
-        "materials": [
-          "[Mm]ask"
-        ]
-      }
-    },
-    {
-      "name": "weapon",
-      "kind": "rigid",
-      "socket": "hand_r",
-      "rule": {
-        "materials": [
-          "Sword",
-          "Weapon"
-        ],
-        "raw_bones": [
-          "hand_r",
-          "sword_.*",
-          "weapon.*"
-        ],
-        "raw_frac": 0.6
-      }
-    },
-    {
-      "name": "offhand",
-      "kind": "rigid",
-      "socket": "lowerarm_l",
-      "rule": {
-        "materials": [
-          "Shield",
-          "Sword"
-        ],
-        "raw_bones": [
-          "lowerarm_l",
-          "shield_.*",
-          "lowerarm_twist_0[123]_l"
-        ],
-        "raw_frac": 0.6
-      }
-    },
-    {
-      "name": "body_skin",
-      "kind": "skinned",
-      "drop": true,
-      "rule": {
-        "materials": [
-          "Flesh"
-        ]
-      }
-    },
-    {
-      "name": "gloves",
-      "kind": "skinned",
-      "weights": "base",
-      "fit": "tight",
-      "max_gap": 0.02,
-      "rule": {
-        "region": "hand",
-        "min_frac": 0.2
-      }
-    },
-    {
-      "name": "wrist",
-      "kind": "rigid",
-      "sided": true,
-      "rule": {
-        "top_region": "forearm",
-        "max_faces": 2000
-      }
-    },
-    {
-      "name": "shoulder",
-      "kind": "rigid",
-      "sided": true,
-      "rule": {
-        "top_region": "chest",
-        "region": "upperarm",
-        "min_frac": 0.15,
-        "side": [
-          "l",
-          "r"
-        ]
-      }
-    },
-    {
-      "name": "shoulder",
-      "kind": "rigid",
-      "sided": true,
-      "rule": {
-        "top_region": "upperarm"
-      }
-    },
-    {
-      "name": "emblem",
-      "kind": "rigid",
-      "socket": "spine_05",
-      "rule": {
-        "top_region": "chest",
-        "y": "front",
-        "max_faces": 250,
-        "side": [
-          "c"
-        ]
-      }
-    },
-    {
-      "name": "cape",
-      "kind": "skinned",
-      "rule": {
-        "top_region": "chest",
-        "y": "back",
-        "materials": [
-          "Fur",
-          "Cape",
-          "Cloak"
-        ]
-      }
-    },
-    {
-      "name": "back",
-      "kind": "rigid",
-      "socket": "spine_05",
-      "rule": {
-        "top_region": "chest",
-        "y": "back",
-        "max_faces": 1500
-      }
-    },
-    {
-      "name": "chest",
-      "kind": "skinned",
-      "rule": {
-        "top_region": "chest"
-      }
-    },
-    {
-      "name": "belt",
-      "kind": "rigid",
-      "socket": "pelvis",
-      "rule": {
-        "top_region": "waist",
-        "max_faces": 300
-      }
-    },
-    {
-      "name": "coat",
-      "kind": "skinned",
-      "rule": {
-        "top_region": "waist"
-      }
-    },
-    {
-      "name": "legs",
-      "kind": "skinned",
-      "rule": {
-        "top_region": "thigh",
-        "side": [
-          "c"
-        ]
-      }
-    },
-    {
-      "name": "boots",
-      "kind": "skinned",
-      "weights": "base",
-      "fit": "tight",
-      "max_gap": 0.03,
-      "rule": {
-        "region": "foot",
-        "min_frac": 0.25
-      }
-    },
-    {
-      "name": "knee",
-      "kind": "rigid",
-      "sided": true,
-      "rule": {
-        "top_region": "calf",
-        "z_max": 0.62,
-        "z_min": 0.3,
-        "max_faces": 500
-      }
-    },
-    {
-      "name": "legs",
-      "kind": "skinned",
-      "weights": "source",
-      "rule": {
-        "top_region": [
-          "waist",
-          "thigh",
-          "calf"
-        ]
-      }
-    },
-    {
-      "name": "boots",
-      "kind": "skinned",
-      "weights": "base",
-      "fit": "tight",
-      "max_gap": 0.03,
-      "rule": {
-        "top_region": "foot"
-      }
-    },
-    {
-      "name": "chest",
-      "kind": "skinned",
-      "rule": {
-        "top_region": [
-          "chest",
-          "upperarm"
-        ]
-      }
-    },
-    {
-      "name": "head",
-      "kind": "skinned",
-      "rule": {
-        "top_region": "head"
-      }
-    }
+  "chest": [
+   "spine_03",
+   "spine_04",
+   "spine_05",
+   "clavicle_l",
+   "clavicle_r"
+  ],
+  "waist": [
+   "pelvis",
+   "spine_01",
+   "spine_02"
+  ],
+  "upperarm": [
+   "upperarm_l",
+   "upperarm_r"
+  ],
+  "forearm": [
+   "lowerarm_l",
+   "lowerarm_r"
+  ],
+  "hand": [
+   "hand_l",
+   "hand_r",
+   "thumb_*",
+   "index_*",
+   "middle_*",
+   "ring_*",
+   "pinky_*"
+  ],
+  "thigh": [
+   "thigh_l",
+   "thigh_r"
+  ],
+  "calf": [
+   "calf_l",
+   "calf_r"
+  ],
+  "foot": [
+   "foot_l",
+   "foot_r",
+   "ball_l",
+   "ball_r"
   ]
+ },
+ "settings": {
+  "weights_default": "source",
+  "pushout_offset": 0.004,
+  "max_influences": 8,
+  "height_match": true,
+  "pose_pushout": true,
+  "pose_pushout_offset": 0.003,
+  "_weights": "source = character's own weights; base = copied from the base body; blend = base near the skin, own further out",
+  "fit_head": true,
+  "head_min_closure": 0.9
+ },
+ "slots": [
+  {
+   "name": "face_detail",
+   "kind": "skinned",
+   "rule": {
+    "materials": [
+     "Lashes",
+     "InnerEye",
+     "Eyeshadow",
+     "Eyewet",
+     "Tearduct",
+     "Teeth"
+    ]
+   }
+  },
+  {
+   "name": "head",
+   "kind": "skinned",
+   "rule": {
+    "materials": [
+     "Flesh_Head",
+     "[Hh]ead"
+    ],
+    "top_region": "head"
+   }
+  },
+  {
+   "name": "hair",
+   "kind": "skinned",
+   "rule": {
+    "materials": [
+     "Hair",
+     "RockHair",
+     "Fur"
+    ],
+    "top_region": "head"
+   }
+  },
+  {
+   "name": "helmet",
+   "kind": "rigid",
+   "socket": "head",
+   "rule": {
+    "materials": [
+     "[Hh]elm"
+    ]
+   }
+  },
+  {
+   "name": "mask",
+   "kind": "rigid",
+   "socket": "head",
+   "rule": {
+    "materials": [
+     "[Mm]ask"
+    ]
+   }
+  },
+  {
+   "name": "weapon",
+   "kind": "rigid",
+   "socket": "hand_r",
+   "rule": {
+    "materials": [
+     "Sword",
+     "Weapon"
+    ],
+    "raw_bones": [
+     "hand_r",
+     "sword_.*",
+     "weapon.*"
+    ],
+    "raw_frac": 0.6
+   }
+  },
+  {
+   "name": "offhand",
+   "kind": "rigid",
+   "socket": "lowerarm_l",
+   "rule": {
+    "materials": [
+     "Shield",
+     "Sword"
+    ],
+    "raw_bones": [
+     "lowerarm_l",
+     "shield_.*",
+     "lowerarm_twist_0[123]_l"
+    ],
+    "raw_frac": 0.6
+   }
+  },
+  {
+   "name": "body_skin",
+   "kind": "skinned",
+   "drop": true,
+   "rule": {
+    "materials": [
+     "Flesh"
+    ]
+   }
+  },
+  {
+   "name": "gloves",
+   "kind": "skinned",
+   "weights": "base",
+   "fit": "tight",
+   "max_gap": 0.02,
+   "rule": {
+    "region": "hand",
+    "min_frac": 0.2
+   }
+  },
+  {
+   "name": "wrist",
+   "kind": "rigid",
+   "sided": true,
+   "rule": {
+    "top_region": "forearm",
+    "max_faces": 2000
+   }
+  },
+  {
+   "name": "shoulder",
+   "kind": "rigid",
+   "sided": true,
+   "rule": {
+    "top_region": "chest",
+    "region": "upperarm",
+    "min_frac": 0.15,
+    "side": [
+     "l",
+     "r"
+    ]
+   }
+  },
+  {
+   "name": "shoulder",
+   "kind": "rigid",
+   "sided": true,
+   "rule": {
+    "top_region": "upperarm"
+   }
+  },
+  {
+   "name": "emblem",
+   "kind": "rigid",
+   "socket": "spine_05",
+   "rule": {
+    "top_region": "chest",
+    "y": "front",
+    "max_faces": 250,
+    "side": [
+     "c"
+    ]
+   }
+  },
+  {
+   "name": "cape",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "chest",
+    "y": "back",
+    "materials": [
+     "Fur",
+     "Cape",
+     "Cloak"
+    ]
+   }
+  },
+  {
+   "name": "back",
+   "kind": "rigid",
+   "socket": "spine_05",
+   "rule": {
+    "top_region": "chest",
+    "y": "back",
+    "max_faces": 1500
+   }
+  },
+  {
+   "name": "chest",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "chest"
+   },
+   "weights": "blend"
+  },
+  {
+   "name": "belt",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "waist",
+    "max_faces": 300
+   },
+   "weights": "blend"
+  },
+  {
+   "name": "coat",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "waist"
+   },
+   "weights": "source"
+  },
+  {
+   "name": "legs",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "thigh",
+    "side": [
+     "c"
+    ]
+   },
+   "weights": "blend"
+  },
+  {
+   "name": "boots",
+   "kind": "skinned",
+   "weights": "base",
+   "fit": "tight",
+   "max_gap": 0.03,
+   "rule": {
+    "region": "foot",
+    "min_frac": 0.25
+   }
+  },
+  {
+   "name": "knee",
+   "kind": "rigid",
+   "sided": true,
+   "rule": {
+    "top_region": "calf",
+    "z_max": 0.62,
+    "z_min": 0.3,
+    "max_faces": 500
+   }
+  },
+  {
+   "name": "legs",
+   "kind": "skinned",
+   "weights": "blend",
+   "rule": {
+    "top_region": [
+     "waist",
+     "thigh",
+     "calf"
+    ]
+   }
+  },
+  {
+   "name": "boots",
+   "kind": "skinned",
+   "weights": "base",
+   "fit": "tight",
+   "max_gap": 0.03,
+   "rule": {
+    "top_region": "foot"
+   }
+  },
+  {
+   "name": "chest",
+   "kind": "skinned",
+   "rule": {
+    "top_region": [
+     "chest",
+     "upperarm"
+    ]
+   },
+   "weights": "blend"
+  },
+  {
+   "name": "head",
+   "kind": "skinned",
+   "rule": {
+    "top_region": "head"
+   }
+  }
+ ]
 }
