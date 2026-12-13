@@ -1,0 +1,30 @@
+{
+  "asset_root_note": "paths are relative to FITTER_ASSETS (a staged copy of Robert's PC folders)",
+  "reference": "fab_mh_base",
+  "bodies": [
+    {"id": "fab_mh_base", "file": "COHReborn/partsfactory-work/greystone/refit.blend", "collection": "BASE",
+     "why": "Reference male base (Fab MetaHuman-bone base body the parts factory uses)"},
+    {"id": "mhc_base_male", "file": "COHReborn/model-upgrade-samples/work/N/mh_base_male.glb",
+     "why": "MetaHuman Creator base: same bone names, different topology, separate head mesh"},
+    {"id": "meshy_hellion_biker", "file": "COHReborn/model-upgrade-samples/work/meshy_clean/hellion_biker.glb",
+     "why": "Messy Meshy import: clothed, fused fingers, 24-bone auto rig"},
+    {"id": "meshy_hellion_lt", "file": "COHReborn/model-upgrade-samples/work/meshy_clean/hellion_lieutenant.glb",
+     "why": "Thin and tall Meshy import (1.92 m, narrow)"},
+    {"id": "hunyuan_fingers", "file": "COHReborn/model-upgrade-samples/work/N/hy_fingers.glb",
+     "why": "Local Hunyuan3D body with finger bones, T-pose"},
+    {"id": "meshy_captain_valor", "file": "COHReborn/exports/hero-foundation-reference/CaptainValor/CaptainValor_ue.fbx",
+     "why": "Hero build from the UE prototype (low poly, T-pose)"},
+    {"id": "meshy_iron_vanguard", "file": "COHReborn/exports/hero-foundation-reference/IronVanguard/Meshy_AI_Iron_Vanguard_biped_Character_output.fbx",
+     "why": "Heavy/bulky stand-in: 2.02 m armoured Meshy hero"},
+    {"id": "meshy_astro", "file": "COHReborn/exports/hero-foundation-reference/AstroMale/AstroMale_ue.fbx",
+     "why": "Bulky suit with helmet: odd silhouette"},
+    {"id": "coh_male", "file": "COHREBORN/Tools/coh_exports_for_upgrade/CoH_Male_Base_Full.glb",
+     "why": "Original CoH male (export has no skeleton: expected to fail import)"},
+    {"id": "coh_huge", "file": "COHREBORN/Tools/coh_exports_for_upgrade/CoH_Huge_Base_Full.glb",
+     "why": "Original CoH Huge (export has no skeleton: expected to fail import)"},
+    {"id": "coh_female", "file": "COHREBORN/Tools/coh_exports_for_upgrade/CoH_Female_Base_Full.glb",
+     "why": "Original CoH female (export has no skeleton: expected to fail import)"},
+    {"id": "tripo_hellion_conform", "file": "COHReborn/model-upgrade-samples/metahuman_conform/hellion_tripo_conform.fbx",
+     "why": "Tripo body conformed to MetaHuman (static export: expected to fail import)"}
+  ]
+}
