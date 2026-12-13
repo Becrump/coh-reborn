@@ -1,0 +1,34 @@
+{
+  "_comment": "Stress poses for check.py, on canonical (UE5/MetaHuman) bones. aim: point the bone along a direction in body space (x = character's left, -y = front, z = up). rot: [axis, degrees] about the bone head in body space. move: translate the bone (metres). Applied in list order.",
+  "rest": [],
+  "t_pose": [
+    {"bone": "upperarm_l", "aim": [1, 0, 0]}, {"bone": "lowerarm_l", "aim": [1, 0, 0]}, {"bone": "hand_l", "aim": [1, 0, 0]},
+    {"bone": "upperarm_r", "aim": [-1, 0, 0]}, {"bone": "lowerarm_r", "aim": [-1, 0, 0]}, {"bone": "hand_r", "aim": [-1, 0, 0]}
+  ],
+  "arms_up": [
+    {"bone": "clavicle_l", "rot": [[0, 1, 0], -18]}, {"bone": "clavicle_r", "rot": [[0, 1, 0], 18]},
+    {"bone": "upperarm_l", "aim": [0.3, 0.0, 1]}, {"bone": "lowerarm_l", "aim": [0.15, 0.1, 1]},
+    {"bone": "upperarm_r", "aim": [-0.3, 0.0, 1]}, {"bone": "lowerarm_r", "aim": [-0.15, 0.1, 1]}
+  ],
+  "crouch": [
+    {"bone": "pelvis", "move": [0, 0.05, -0.40]},
+    {"bone": "thigh_l", "aim": [0.25, -1, -0.15]}, {"bone": "calf_l", "aim": [0.05, 0.55, -1]}, {"bone": "foot_l", "aim": [0, -1, -0.45]},
+    {"bone": "thigh_r", "aim": [-0.25, -1, -0.15]}, {"bone": "calf_r", "aim": [-0.05, 0.55, -1]}, {"bone": "foot_r", "aim": [0, -1, -0.45]},
+    {"bone": "spine_01", "rot": [[1, 0, 0], 22]},
+    {"bone": "upperarm_l", "aim": [0.35, -0.7, -0.6]}, {"bone": "upperarm_r", "aim": [-0.35, -0.7, -0.6]}
+  ],
+  "punch": [
+    {"bone": "spine_03", "rot": [[0, 0, 1], -18]},
+    {"bone": "upperarm_r", "aim": [-0.1, -1, 0.08]}, {"bone": "lowerarm_r", "aim": [0, -1, 0.02]},
+    {"bone": "upperarm_l", "aim": [0.35, -0.45, -0.8]}, {"bone": "lowerarm_l", "aim": [-0.15, -0.8, 0.6]}
+  ],
+  "kick": [
+    {"bone": "thigh_r", "aim": [-0.05, -1, 0.35]}, {"bone": "calf_r", "aim": [0, -1, 0.3]}, {"bone": "foot_r", "aim": [0, -0.3, 1]},
+    {"bone": "spine_01", "rot": [[1, 0, 0], -12]},
+    {"bone": "upperarm_l", "aim": [0.6, 0.3, -0.6]}, {"bone": "upperarm_r", "aim": [-0.6, -0.2, -0.6]}
+  ],
+  "twist": [
+    {"bone": "spine_01", "rot": [[0, 0, 1], 20]}, {"bone": "spine_03", "rot": [[0, 0, 1], 18]}, {"bone": "spine_05", "rot": [[0, 0, 1], 14]},
+    {"bone": "spine_03", "rot": [[0, 1, 0], 14]}, {"bone": "neck_01", "rot": [[0, 0, 1], 22]}, {"bone": "head", "rot": [[1, 0, 0], 18]}
+  ]
+}

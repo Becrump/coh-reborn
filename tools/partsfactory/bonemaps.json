@@ -1,0 +1,79 @@
+{
+  "_comment": "Source bone name -> canonical (UE5 / MetaHuman body) name. 'strip_prefixes' are removed before lookup. Bones that are not listed keep their own name and follow their parent during conform. 'canonical_chain' lists the bones used to conform a source skeleton to the base body.",
+  "strip_prefixes": ["DHIbody:", "mixamorig:", "mixamorig1:", "Armature|", "CC_Base_"],
+  "canonical_chain": [
+    "pelvis", "spine_01", "spine_03", "spine_05", "neck_01", "head",
+    "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l",
+    "clavicle_r", "upperarm_r", "lowerarm_r", "hand_r",
+    "thigh_l", "calf_l", "foot_l", "ball_l",
+    "thigh_r", "calf_r", "foot_r", "ball_r",
+    "thumb_01_l", "thumb_02_l", "thumb_03_l", "index_01_l", "index_02_l", "index_03_l",
+    "middle_01_l", "middle_02_l", "middle_03_l", "ring_01_l", "ring_02_l", "ring_03_l",
+    "pinky_01_l", "pinky_02_l", "pinky_03_l",
+    "thumb_01_r", "thumb_02_r", "thumb_03_r", "index_01_r", "index_02_r", "index_03_r",
+    "middle_01_r", "middle_02_r", "middle_03_r", "ring_01_r", "ring_02_r", "ring_03_r",
+    "pinky_01_r", "pinky_02_r", "pinky_03_r"
+  ],
+  "chain_children": {
+    "pelvis": "spine_01", "spine_01": "spine_03", "spine_03": "spine_05", "spine_05": "neck_01",
+    "neck_01": "head",
+    "clavicle_l": "upperarm_l", "upperarm_l": "lowerarm_l", "lowerarm_l": "hand_l", "hand_l": "middle_01_l",
+    "clavicle_r": "upperarm_r", "upperarm_r": "lowerarm_r", "lowerarm_r": "hand_r", "hand_r": "middle_01_r",
+    "thigh_l": "calf_l", "calf_l": "foot_l", "foot_l": "ball_l",
+    "thigh_r": "calf_r", "calf_r": "foot_r", "foot_r": "ball_r",
+    "thumb_01_l": "thumb_02_l", "thumb_02_l": "thumb_03_l", "index_01_l": "index_02_l", "index_02_l": "index_03_l",
+    "middle_01_l": "middle_02_l", "middle_02_l": "middle_03_l", "ring_01_l": "ring_02_l", "ring_02_l": "ring_03_l",
+    "pinky_01_l": "pinky_02_l", "pinky_02_l": "pinky_03_l",
+    "thumb_01_r": "thumb_02_r", "thumb_02_r": "thumb_03_r", "index_01_r": "index_02_r", "index_02_r": "index_03_r",
+    "middle_01_r": "middle_02_r", "middle_02_r": "middle_03_r", "ring_01_r": "ring_02_r", "ring_02_r": "ring_03_r",
+    "pinky_01_r": "pinky_02_r", "pinky_02_r": "pinky_03_r"
+  },
+  "conventions": {
+    "metahuman": {
+      "_note": "MetaHuman / UE5 Manny. Names are already canonical once the DHIbody: prefix is stripped.",
+      "identity": true,
+      "extra": {}
+    },
+    "ue4": {
+      "_note": "UE4 Mannequin and Paragon heroes (spine_01..03, neck_01).",
+      "identity": true,
+      "extra": {"spine_02": "spine_03", "spine_03": "spine_05"}
+    },
+    "accurig": {
+      "_note": "AccuRig / Character Creator export in UE naming (spine_01..05 + cc_base_ helpers).",
+      "identity": true,
+      "extra": {}
+    },
+    "mixamo": {
+      "identity": false,
+      "extra": {
+        "Hips": "pelvis", "Spine": "spine_01", "Spine1": "spine_03", "Spine2": "spine_05", "Neck": "neck_01", "Head": "head",
+        "LeftShoulder": "clavicle_l", "LeftArm": "upperarm_l", "LeftForeArm": "lowerarm_l", "LeftHand": "hand_l",
+        "RightShoulder": "clavicle_r", "RightArm": "upperarm_r", "RightForeArm": "lowerarm_r", "RightHand": "hand_r",
+        "LeftUpLeg": "thigh_l", "LeftLeg": "calf_l", "LeftFoot": "foot_l", "LeftToeBase": "ball_l",
+        "RightUpLeg": "thigh_r", "RightLeg": "calf_r", "RightFoot": "foot_r", "RightToeBase": "ball_r",
+        "LeftHandThumb1": "thumb_01_l", "LeftHandThumb2": "thumb_02_l", "LeftHandThumb3": "thumb_03_l",
+        "LeftHandIndex1": "index_01_l", "LeftHandIndex2": "index_02_l", "LeftHandIndex3": "index_03_l",
+        "LeftHandMiddle1": "middle_01_l", "LeftHandMiddle2": "middle_02_l", "LeftHandMiddle3": "middle_03_l",
+        "LeftHandRing1": "ring_01_l", "LeftHandRing2": "ring_02_l", "LeftHandRing3": "ring_03_l",
+        "LeftHandPinky1": "pinky_01_l", "LeftHandPinky2": "pinky_02_l", "LeftHandPinky3": "pinky_03_l",
+        "RightHandThumb1": "thumb_01_r", "RightHandThumb2": "thumb_02_r", "RightHandThumb3": "thumb_03_r",
+        "RightHandIndex1": "index_01_r", "RightHandIndex2": "index_02_r", "RightHandIndex3": "index_03_r",
+        "RightHandMiddle1": "middle_01_r", "RightHandMiddle2": "middle_02_r", "RightHandMiddle3": "middle_03_r",
+        "RightHandRing1": "ring_01_r", "RightHandRing2": "ring_02_r", "RightHandRing3": "ring_03_r",
+        "RightHandPinky1": "pinky_01_r", "RightHandPinky2": "pinky_02_r", "RightHandPinky3": "pinky_03_r"
+      }
+    },
+    "meshy": {
+      "_note": "Meshy auto-rig: Hips > Spine02 > Spine01 > Spine > neck > Head, no fingers.",
+      "identity": false,
+      "extra": {
+        "Hips": "pelvis", "Spine02": "spine_01", "Spine01": "spine_03", "Spine": "spine_05", "neck": "neck_01", "Head": "head",
+        "LeftShoulder": "clavicle_l", "LeftArm": "upperarm_l", "LeftForeArm": "lowerarm_l", "LeftHand": "hand_l",
+        "RightShoulder": "clavicle_r", "RightArm": "upperarm_r", "RightForeArm": "lowerarm_r", "RightHand": "hand_r",
+        "LeftUpLeg": "thigh_l", "LeftLeg": "calf_l", "LeftFoot": "foot_l", "LeftToeBase": "ball_l",
+        "RightUpLeg": "thigh_r", "RightLeg": "calf_r", "RightFoot": "foot_r", "RightToeBase": "ball_r"
+      }
+    }
+  }
+}
