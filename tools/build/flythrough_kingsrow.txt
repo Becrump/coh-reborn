@@ -1,0 +1,7 @@
+# coh.flythrough path (X,Y,Z cm): Kings Row (standalone L_KingsRow, local frame) loop 60 m up: centre, SE, NE, NW, SW, back
+-25000,4000,6000
+30000,-80000,6000
+30000,88000,6000
+-80000,88000,6000
+-80000,-80000,6000
+-25000,4000,6000
